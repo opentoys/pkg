@@ -1,10 +1,12 @@
 package webx
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 )
 
@@ -45,5 +47,22 @@ func testabc(w http.ResponseWriter, r *http.Request) {
 		SendList(w, []string{""}, 10)
 	default:
 		Ok(w)
+	}
+}
+
+func TestRegressionInternalErrorsAreNotExposed(t *testing.T) {
+	for name, handler := range map[string]http.HandlerFunc{
+		"panic": Recovery()(func(http.ResponseWriter, *http.Request) { panic("secret database password") }),
+		"error": func(w http.ResponseWriter, _ *http.Request) {
+			SendError(w, errors.New("secret database password"))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			handler(w, httptest.NewRequest(http.MethodGet, "/", nil))
+			if strings.Contains(w.Body.String(), "secret database password") {
+				t.Fatalf("internal error exposed: %s", w.Body.String())
+			}
+		})
 	}
 }

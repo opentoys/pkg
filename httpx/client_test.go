@@ -1,42 +1,96 @@
-package httpx_test
+package httpx
 
 import (
+	"bytes"
 	"context"
 	"fmt"
-	"sync"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
-
-	"github.com/opentoys/pkg/httpx"
 )
 
-func TestXxx(t *testing.T) {
-	c := httpx.New(httpx.WithLogger(nil))
-	resp, e := c.R().Get(context.Background(), "https://mail.163.com/")
-	fmt.Println(resp, e)
+type regressionLogger struct{ output bytes.Buffer }
+
+func (l *regressionLogger) Infof(_ context.Context, format string, args ...any) {
+	fmt.Fprintf(&l.output, format, args...)
 }
 
-func TestBatch(t *testing.T) {
-	var wg sync.WaitGroup
-	c := httpx.New(httpx.WithLogger(nil))
-	wg.Add(5)
-	for i := 0; i < 5; i++ {
-		go func() {
-			defer wg.Done()
-			c := c.R()
-			resp, e := c.Get(context.Background(), "https://baidu.com")
-			fmt.Println(resp, e)
-		}()
+func TestRegressionDefaultClientDoesNotPanic(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("ok")) }))
+	defer server.Close()
+	defer func() {
+		if v := recover(); v != nil {
+			t.Errorf("panicked: %v", v)
+		}
+	}()
+	if _, err := New().R().Get(context.Background(), server.URL); err != nil {
+		t.Fatal(err)
 	}
-	wg.Wait()
+}
 
-	wg.Add(5)
-	for i := 0; i < 5; i++ {
-		go func() {
-			defer wg.Done()
-			c := c.R()
-			resp, e := c.Get(context.Background(), "https://pay.myscrm.cn")
-			fmt.Println(resp, e)
-		}()
+func TestRegressionRequestSettingsAndCallbacks(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer token" || r.URL.Query().Get("filter") != "active" {
+			t.Errorf("request settings missing: header=%v query=%v", r.Header, r.URL.Query())
+		}
+		_, _ = io.WriteString(w, `{"value":"ok"}`)
+	}))
+	defer server.Close()
+	log := &regressionLogger{}
+	client := New(WithLogger(log))
+	before, after := false, false
+	client.BeforeRequest(func(*http.Request) error { before = true; return nil })
+	client.AfterResponse(func(*http.Response) error { after = true; return nil })
+	var result struct {
+		Value string `json:"value"`
 	}
-	wg.Wait()
+	_, err := client.R().SetHeader("Authorization", "Bearer token").SetQueryParam("filter", "active").SetResult(&result).Get(context.Background(), server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !before || !after || result.Value != "ok" {
+		t.Errorf("before=%v after=%v result=%+v", before, after, result)
+	}
+}
+
+type regressionBody struct{ closed bool }
+
+func (*regressionBody) Read([]byte) (int, error) { return 0, io.EOF }
+func (b *regressionBody) Close() error           { b.closed = true; return nil }
+
+type regressionTransport struct{ body *regressionBody }
+
+func (t regressionTransport) RoundTrip(*http.Request) (*http.Response, error) {
+	return &http.Response{StatusCode: 200, Header: make(http.Header), Body: t.body}, nil
+}
+
+func TestRegressionDoClosesResponseBody(t *testing.T) {
+	body := &regressionBody{}
+	c := New(WithLogger(&regressionLogger{}), WithClient(&http.Client{Transport: regressionTransport{body}}))
+	if _, err := c.R().Get(context.Background(), "http://example.test"); err != nil {
+		t.Fatal(err)
+	}
+	if !body.closed {
+		t.Error("response body was not closed")
+	}
+}
+
+func TestRegressionLoggerDoesNotExposeSecrets(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Set-Cookie", "session=secret-cookie")
+		_, _ = io.WriteString(w, "secret-response")
+	}))
+	defer server.Close()
+	log := &regressionLogger{}
+	_, err := New(WithLogger(log)).R().Get(context.Background(), server.URL+"?token=secret-token")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, secret := range []string{"secret-cookie", "secret-response", "secret-token"} {
+		if strings.Contains(log.output.String(), secret) {
+			t.Errorf("log exposes %q", secret)
+		}
+	}
 }
