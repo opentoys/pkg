@@ -42,6 +42,8 @@ type global struct {
 }
 
 func (s *global) SetDebug(t bool) {
+	s.wg.Lock()
+	defer s.wg.Unlock()
 	s.g.debug = t
 }
 
@@ -61,43 +63,48 @@ func (s *global) Register(v interface{}, cfgs ...*Config) {
 }
 
 func (s *global) Action() (e error) {
-	s.wg.RLock()
-	defer s.wg.RUnlock()
+	s.wg.Lock()
 	for idx := range s.data {
 		if e = s.g.Provide(s.data[idx].o); e != nil {
+			s.wg.Unlock()
 			return
 		}
 	}
 
 	if e = s.g.Populate(); e != nil {
+		s.wg.Unlock()
 		return
 	}
 
+	data := append([]*object(nil), s.data...)
+	debug := s.g.debug
+	s.wg.Unlock()
+
 	var sb strings.Builder
 	sb.WriteString("action inject register func\n")
-	sort.Slice(s.data, func(i, j int) bool {
-		return s.data[i].step < s.data[j].step
+	sort.Slice(data, func(i, j int) bool {
+		return data[i].step < data[j].step
 	})
-	var arr = make([]string, 0, len(s.data))
+	var arr = make([]string, 0, len(data))
 	var by int8 = -1
-	for idx := range s.data {
-		if s.data[idx].o.Value == nil {
+	for idx := range data {
+		if data[idx].o.Value == nil {
 			continue
 		}
-		if s := int8(s.data[idx].step); by != s {
+		if s := int8(data[idx].step); by != s {
 			sb.WriteString(fmt.Sprintf("    [step %d]: %v\n", by, arr))
 			arr = []string{}
 			by = s
 		}
-		arr = append(arr, s.data[idx].o.String())
-		if v, ok := s.data[idx].o.Value.(interface{ Register() (e error) }); ok {
+		arr = append(arr, data[idx].o.String())
+		if v, ok := data[idx].o.Value.(interface{ Register() (e error) }); ok {
 			if e = v.Register(); e != nil {
 				return
 			}
 		}
 	}
 	sb.WriteString(fmt.Sprintf("    run at %d: %v\n", by, arr))
-	if s.g.debug {
+	if debug {
 		s.g.logger.Debugf(sb.String())
 	}
 	return

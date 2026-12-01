@@ -84,8 +84,8 @@ func SendError(w http.ResponseWriter, e error) {
 		w.WriteHeader(http.StatusOK)
 		Encode(w, v)
 	default:
-		w.WriteHeader(499)
-		Encode(w, &response{Code: -1, Msg: e.Error()})
+		w.WriteHeader(http.StatusInternalServerError)
+		Encode(w, &response{Code: -1, Msg: http.StatusText(http.StatusInternalServerError)})
 	}
 }
 

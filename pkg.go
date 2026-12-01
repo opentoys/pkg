@@ -1,5 +1,7 @@
 package pkg
 
+import "cmp"
+
 func Must[T any](t T, e error) T {
 	if e != nil {
 		panic(e)
@@ -8,11 +10,5 @@ func Must[T any](t T, e error) T {
 }
 
 func Default[T comparable](ts ...T) T {
-	var zero T
-	for _, v := range ts {
-		if v != zero {
-			return v
-		}
-	}
-	return zero
+	return cmp.Or(ts...)
 }

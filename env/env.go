@@ -5,11 +5,15 @@ import (
 	"strings"
 )
 
-func LoadEnv(files []string, fn func(k, v string)) {
+func LoadEnv(files []string, fn func(k, v string)) error {
 	for _, file := range files {
-		buf, _ := os.ReadFile(file)
+		buf, err := os.ReadFile(file)
+		if err != nil {
+			return err
+		}
 		ParseEnv(buf, fn)
 	}
+	return nil
 }
 
 // ParseEnv 读取指定路径的 env 文件，返回 map[string]string
@@ -38,7 +42,9 @@ func ParseEnv(content []byte, fn func(k, v string)) {
 		value = strings.TrimSpace(value)
 
 		// 去除值两端可能存在的引号（单引号或双引号）
-		value = strings.Trim(value, `"'`)
+		if len(value) >= 2 && (value[0] == '\'' || value[0] == '"') && value[len(value)-1] == value[0] {
+			value = value[1 : len(value)-1]
+		}
 		fn(key, value)
 	}
 }
@@ -53,7 +59,7 @@ func removeInlineComment(s string) string {
 			inSingleQuote = !inSingleQuote
 		} else if c == '"' && !inSingleQuote {
 			inDoubleQuote = !inDoubleQuote
-		} else if c == '#' && !inSingleQuote && !inDoubleQuote {
+		} else if c == '#' && !inSingleQuote && !inDoubleQuote && (i == 0 || s[i-1] == ' ' || s[i-1] == '\t') {
 			// 遇到 # 且不在任何引号内，截断注释部分
 			return s[:i]
 		}

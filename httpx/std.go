@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"encoding/xml"
 	"errors"
+	"fmt"
 	"io"
 	"mime/multipart"
 	"net/http"
@@ -74,7 +75,7 @@ type client struct {
 func New(ops ...Option) *client {
 	s := &client{
 		c: &http.Client{},
-		r: &request{},
+		r: &request{header: http.Header{}, qs: url.Values{}},
 	}
 	for _, v := range ops {
 		v(s)
@@ -95,8 +96,10 @@ func (s *client) AfterResponse(fn func(*http.Response) error) Request {
 
 func (s *client) R() Request {
 	var c = &client{
-		c:   s.c,
-		log: s.log,
+		c:      s.c,
+		log:    s.log,
+		before: append([]func(*http.Request) error(nil), s.before...),
+		after:  append([]func(*http.Response) error(nil), s.after...),
 		r: &request{
 			header: http.Header{},
 			qs:     url.Values{},
@@ -149,7 +152,7 @@ func (s *client) SetXML(v any) Request {
 
 func (s *client) SetFormData(data map[string]string) Request {
 	s.r.header.Add("Content-Type", "application/x-www-form-urlencoded")
-	var qs url.Values
+	qs := url.Values{}
 	for k, v := range data {
 		qs.Add(k, v)
 	}
@@ -186,6 +189,7 @@ func (s *client) SetMultipart(v any) Request {
 				}
 				w, _ := body.CreateFormFile(k, iv.Filename)
 				_, _ = io.Copy(w, f)
+				_ = f.Close()
 			}
 		}
 	}
@@ -213,6 +217,19 @@ func (s *client) SetQueryParams(data map[string]string) Request {
 }
 
 func (s *client) request(ctx context.Context, method string, url string) (req *http.Request, e error) {
+	defer func() {
+		if e != nil || req == nil {
+			return
+		}
+		req.Header = s.r.header.Clone()
+		qs := req.URL.Query()
+		for k, values := range s.r.qs {
+			for _, value := range values {
+				qs.Add(k, value)
+			}
+		}
+		req.URL.RawQuery = qs.Encode()
+	}()
 	if s.r.base != "" && !strings.HasPrefix(url, "http") {
 		url = path.Join(s.r.base, url)
 	}
@@ -251,118 +268,56 @@ func (s *client) request(ctx context.Context, method string, url string) (req *h
 }
 
 func (s *client) Do(ctx context.Context, method string, url string) (buf []byte, e error) {
-	req, e := s.request(ctx, method, url)
+	resp, e := s.Response(ctx, method, url)
 	if e != nil {
-		return
+		return nil, e
 	}
-
-	for _, fn := range s.before {
-		if e = fn(req); e != nil {
-			return
-		}
-	}
-
-	var start = time.Now()
-	s.log.Infof(ctx, "http request: %+v", map[string]any{
-		"header": req.Header,
-		"body":   req.Body,
-		"url":    req.URL,
-		"method": req.Method,
-	})
-
-	var resp *http.Response
-	defer func() {
-		if resp == nil {
-			s.log.Infof(ctx, "http response: %+v", map[string]any{
-				"url":    req.URL,
-				"method": req.Method,
-				"error":  e.Error(),
-				"time":   time.Since(start),
-			})
-			return
-		}
-		s.log.Infof(ctx, "http response: %+v", map[string]any{
-			"url":    req.URL,
-			"method": req.Method,
-			"header": resp.Header,
-			"body":   string(buf),
-			"code":   resp.StatusCode,
-			"time":   time.Since(start),
-		})
-	}()
-
-	resp, e = s.c.Do(req)
-	if e != nil && errors.Is(e, context.DeadlineExceeded) {
-		e = errors.New("请求接口超时")
-		return
-	} else if e != nil {
-		return
-	}
-
-	for _, fn := range s.after {
-		if e = fn(resp); e != nil {
-			return
-		}
-	}
-
+	defer resp.Body.Close()
 	buf, e = io.ReadAll(resp.Body)
+	if e != nil || s.r.result == nil {
+		return
+	}
+	if strings.Contains(resp.Header.Get("Content-Type"), "xml") {
+		e = xml.Unmarshal(buf, s.r.result)
+	} else {
+		e = json.Unmarshal(buf, s.r.result)
+	}
 	return
 }
 
+// Response returns a response whose body must be closed by the caller.
 func (s *client) Response(ctx context.Context, method string, url string) (resp *http.Response, e error) {
 	req, e := s.request(ctx, method, url)
 	if e != nil {
-		return
+		return nil, e
 	}
-
 	for _, fn := range s.before {
 		if e = fn(req); e != nil {
-			return
+			return nil, e
 		}
 	}
-
-	var start = time.Now()
-	s.log.Infof(ctx, "http request: %+v", map[string]any{
-		"header": req.Header,
-		"body":   req.Body,
-		"url":    req.URL,
-		"method": req.Method,
-	})
-
-	defer func() {
-		if resp == nil {
-			s.log.Infof(ctx, "http response: %+v", map[string]any{
-				"url":    req.URL,
-				"method": req.Method,
-				"error":  e.Error(),
-				"time":   time.Since(start),
-			})
-			return
-		}
-		s.log.Infof(ctx, "http response: %+v", map[string]any{
-			"url":    req.URL,
-			"method": req.Method,
-			"header": resp.Header,
-			"code":   resp.StatusCode,
-			"time":   time.Since(start),
-		})
-	}()
-
+	start := time.Now()
 	resp, e = s.c.Do(req)
-	if e != nil && errors.Is(e, context.DeadlineExceeded) {
-		e = errors.New("请求接口超时")
-		return
-	} else if e != nil {
-		return
+	if s.log != nil {
+		code := 0
+		if resp != nil {
+			code = resp.StatusCode
+		}
+		s.log.Infof(ctx, "http response: %+v", map[string]any{"method": req.Method, "code": code, "time": time.Since(start)})
 	}
-
+	if e != nil {
+		if errors.Is(e, context.DeadlineExceeded) {
+			e = fmt.Errorf("请求接口超时: %w", e)
+		}
+		return resp, e
+	}
 	for _, fn := range s.after {
 		if e = fn(resp); e != nil {
-			return
+			resp.Body.Close()
+			return nil, e
 		}
 	}
-
-	return
+	return resp, nil
 }
 
 func (s *client) Get(ctx context.Context, url string) ([]byte, error) {

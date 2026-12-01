@@ -7,7 +7,6 @@ import (
 	"io/fs"
 	"net/http"
 	"os"
-	"path/filepath"
 	"regexp"
 	"strings"
 )
@@ -60,7 +59,6 @@ func (s *FS) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	http.FileServerFS(s).ServeHTTP(w, r)
-	return
 }
 
 func (s *FS) Open(name string) (fs.File, error) {
@@ -71,6 +69,9 @@ func (s *FS) Open(name string) (fs.File, error) {
 }
 
 func (s *FS) List(v any) (lst []fs.DirEntry, e error) {
+	if s.err != nil {
+		return nil, s.err
+	}
 	lst = make([]fs.DirEntry, 0, len(s.r.File))
 	var search, _ = v.(string)
 	var reg, _ = v.(*regexp.Regexp)
@@ -95,29 +96,10 @@ func (s *FS) List(v any) (lst []fs.DirEntry, e error) {
 }
 
 func (s *FS) ReadDir(dir string) (lst []fs.DirEntry, e error) {
-	var lastidx = len(dir) - 1
-	if dir[lastidx] != filepath.Separator {
-		dir += "/"
+	if s.err != nil {
+		return nil, s.err
 	}
-	for _, v := range s.r.File {
-		if s.dirfile(v.Name, dir) {
-			lst = append(lst, &zipdirifle{v: v})
-		}
-	}
-	return
-}
-
-func (s *FS) dirfile(name, dir string) (ok bool) {
-	var lastidx = len(name) - 1
-	if name[lastidx] == filepath.Separator {
-		name = name[:lastidx]
-	}
-	after, ok := strings.CutPrefix(name, dir)
-	if !ok || after == "" {
-		return false
-	}
-	ok = len(strings.Split(after, string(filepath.Separator))) == 1
-	return
+	return fs.ReadDir(s.r, strings.TrimSuffix(dir, "/"))
 }
 
 func (s *FS) ReadFile(name string) (buf []byte, e error) {
@@ -128,6 +110,7 @@ func (s *FS) ReadFile(name string) (buf []byte, e error) {
 	if e != nil {
 		return
 	}
+	defer f.Close()
 
 	return io.ReadAll(f)
 }

@@ -16,6 +16,8 @@ type data struct {
 	data   map[string]value
 	ticker time.Duration
 	exp    time.Duration
+	done   chan struct{}
+	once   sync.Once
 }
 
 type Option func(*data)
@@ -36,6 +38,7 @@ func New(size int, opts ...Option) *data {
 	var s = &data{
 		data:   make(map[string]value, size),
 		ticker: time.Minute,
+		done:   make(chan struct{}),
 	}
 	for _, v := range opts {
 		v(s)
@@ -46,8 +49,13 @@ func New(size int, opts ...Option) *data {
 
 func (s *data) init() {
 	var timer = time.NewTicker(s.ticker)
+	defer timer.Stop()
 	for {
-		<-timer.C
+		select {
+		case <-s.done:
+			return
+		case <-timer.C:
+		}
 		func() {
 			s.mu.Lock()
 			defer s.mu.Unlock()
@@ -61,6 +69,10 @@ func (s *data) init() {
 			}
 		}()
 	}
+}
+
+func (s *data) Close() {
+	s.once.Do(func() { close(s.done) })
 }
 
 func (s *data) Set(k string, v any) {
@@ -84,7 +96,7 @@ func (s *data) Get(k string) (v any, ok bool) {
 	if !ok {
 		return
 	}
-	if val.time.Add(val.exp).Before(time.Now()) {
+	if val.exp != 0 && !time.Now().Before(val.time.Add(val.exp)) {
 		return nil, false
 	}
 	return val.data, true
@@ -97,6 +109,11 @@ func (s *data) GetEx(k string) (v any, exp time.Duration, ok bool) {
 	if !ok {
 		return
 	}
-	exp = time.Since(val.time.Add(val.exp))
+	if val.exp != 0 {
+		exp = time.Until(val.time.Add(val.exp))
+		if exp <= 0 {
+			return nil, 0, false
+		}
+	}
 	return val.data, exp, true
 }

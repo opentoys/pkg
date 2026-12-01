@@ -3,6 +3,7 @@ package httpx
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -74,6 +75,27 @@ func TestRegressionDoClosesResponseBody(t *testing.T) {
 	}
 	if !body.closed {
 		t.Error("response body was not closed")
+	}
+}
+
+func TestResponseClosesBodyWhenCallbackFails(t *testing.T) {
+	body := &regressionBody{}
+	c := New(WithClient(&http.Client{Transport: regressionTransport{body}}))
+	c.AfterResponse(func(*http.Response) error { return errors.New("callback failed") })
+	if _, err := c.Response(context.Background(), http.MethodGet, "http://example.test"); err == nil || !body.closed {
+		t.Fatalf("callback error = %v, body closed = %v", err, body.closed)
+	}
+}
+
+func TestDirectFormRequest(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := r.ParseForm(); err != nil || r.Form.Get("key") != "value" {
+			t.Errorf("form = %v, error = %v", r.Form, err)
+		}
+	}))
+	defer server.Close()
+	if _, err := New().SetFormData(map[string]string{"key": "value"}).Post(context.Background(), server.URL); err != nil {
+		t.Fatal(err)
 	}
 }
 

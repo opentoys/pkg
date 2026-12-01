@@ -9,8 +9,8 @@ import (
 )
 
 func TestXxx(t *testing.T) {
-	http.DefaultServeMux.Handle("/", http.FileServerFS(New("a.zip")))
-	http.DefaultServeMux.Handle("/", New("a.zip"))
+	http.NewServeMux().Handle("/", http.FileServerFS(New("a.zip")))
+	http.NewServeMux().Handle("/", New("a.zip"))
 }
 
 func TestZip(t *testing.T) {
