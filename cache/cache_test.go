@@ -1,10 +1,11 @@
 package cache_test
 
 import (
-	"easyadmin/pkg/github/cache"
 	"fmt"
 	"testing"
 	"time"
+
+	"github.com/opentoys/pkg/cache"
 )
 
 func TestXxx(t *testing.T) {

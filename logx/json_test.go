@@ -1,10 +1,11 @@
 package logx_test
 
 import (
-	"easyadmin/pkg/github/logx"
 	"log/slog"
 	"os"
 	"testing"
+
+	"github.com/opentoys/pkg/logx"
 )
 
 func TestXxx(t *testing.T) {

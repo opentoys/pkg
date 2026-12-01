@@ -1,10 +1,11 @@
 package zipfs_test
 
 import (
-	"easyadmin/pkg/github/zipfs"
 	"fmt"
 	"net/http"
 	"testing"
+
+	"github.com/opentoys/pkg/zipfs"
 )
 
 func TestXxx(t *testing.T) {

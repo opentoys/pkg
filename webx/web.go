@@ -1,77 +1,100 @@
 package webx
 
 import (
-	"context"
+	"encoding/json"
+	"fmt"
 	"net/http"
 )
 
-const StatusUnavailable = 499 // 自定义状态码
+// 洋葱中间件组件
+type Middleware func(http.HandlerFunc) http.HandlerFunc
 
-type H = map[string]any
-
-type Handle func(context.Context) (e error)
-
-type Route interface {
-	http.Handler
-	Use(fn ...Handle)
-	Group(uri string, fn ...Handle) Route
-	Any(method, uri string, handle ...any)
-	GET(uri string, handle ...any)
-	POST(uri string, handle ...any)
-	PUT(uri string, handle ...any)
-	PATCH(uri string, handle ...any)
-	DELETE(uri string, handle ...any)
-	OPTIONS(uri string, handle ...any)
-	HEAD(uri string, handle ...any)
+func Chain(mws ...Middleware) Middleware {
+	return func(next http.HandlerFunc) http.HandlerFunc {
+		for i := len(mws) - 1; i >= 0; i-- {
+			next = mws[i](next)
+		}
+		return next
+	}
 }
 
-type Option func(any)
+func Prefix(mux *http.ServeMux, prefix string) (sub *http.ServeMux) {
+	sub = http.NewServeMux()
+	mux.Handle(prefix+"/", http.StripPrefix(prefix, sub))
+	return
+}
 
-func WithCustomeSend(fn func(context.Context, any, error) H) Option {
-	return func(s any) {
-		switch v := s.(type) {
-		case *Trie:
-			v.custom = fn
-		case *Router:
-			v.customsend = fn
+// 默认中间件
+func Recovery() Middleware {
+	return func(next http.HandlerFunc) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			defer func() {
+				if i := recover(); i != nil {
+					err, ok := i.(error)
+					if !ok {
+						SendError(w, fmt.Errorf("webx recovery any: %v", i))
+						return
+					}
+					SendError(w, fmt.Errorf("webx recovery error: %w", err))
+				}
+			}()
+			next(w, r)
 		}
 	}
 }
 
-func WithDefaultContentType(typ string) Option {
-	return func(s any) {
-		switch v := s.(type) {
-		case *Trie:
-			v.defaultContentType = typ
-		case *Router:
-			v.defaultContentType = typ
-		}
+// 错误处理
+type Errcode struct {
+	Code int32  `json:"code"`
+	Msg  string `json:"msg"`
+}
+
+func NewErrcode(code int32, msg string) *Errcode { return &Errcode{Code: code, Msg: msg} }
+
+func (e *Errcode) Error() string { return e.Msg }
+
+func (e *Errcode) Is(target error) bool {
+	t, ok := target.(*Errcode)
+	return ok && e.Code == t.Code
+}
+
+// http 方法
+const jsontype = "application/json; charset=utf-8"
+
+type response struct {
+	Code int32  `json:"code"`
+	Msg  string `json:"msg"`
+	Data any    `json:"data,omitempty"`
+}
+
+func SendJson(w http.ResponseWriter, data any) {
+	w.Header().Set("Content-Type", jsontype)
+	w.WriteHeader(http.StatusOK)
+	Encode(w, &response{Msg: "ok", Data: data})
+}
+
+func SendList(w http.ResponseWriter, items any, total int64) {
+	SendJson(w, map[string]any{"items": items, "total": total})
+}
+
+func SendError(w http.ResponseWriter, e error) {
+	w.Header().Set("Content-Type", jsontype)
+	switch v := e.(type) {
+	case *Errcode:
+		w.WriteHeader(http.StatusOK)
+		Encode(w, v)
+	default:
+		w.WriteHeader(499)
+		Encode(w, &response{Code: -1, Msg: e.Error()})
 	}
 }
 
-func WithRecover(fn func(context.Context, any) error) Option {
-	return func(s any) {
-		switch v := s.(type) {
-		case *Trie:
-			v.recover = fn
-		case *Router:
-			v.recover = fn
-		}
-	}
+func Ok(w http.ResponseWriter) {
+	w.Header().Set("Content-Type", jsontype)
+	w.WriteHeader(http.StatusOK)
+	Encode(w, &response{Msg: "ok"})
 }
 
-func New(opts ...Option) Route {
-	s := newTrie()
-	for _, fn := range opts {
-		fn(s)
-	}
-	return s
-}
-
-func NewRouter(opts ...Option) Route {
-	s := newRouter()
-	for _, fn := range opts {
-		fn(s)
-	}
-	return s
+var Encode = func(w http.ResponseWriter, v any) (e error) {
+	return json.NewEncoder(w).Encode(v)
 }
