@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"runtime"
+	"strconv"
 	"sync"
 )
 
@@ -93,4 +94,14 @@ func function(pc uintptr) []byte {
 	}
 	name = bytes.ReplaceAll(name, centerDot, dot)
 	return name
+}
+
+// GoroutineID 获取 Goroutine ID
+func GoroutineID() (uint64, error) {
+	b := make([]byte, 64)
+	n := runtime.Stack(b, false)
+	b = b[:n]
+	b = bytes.TrimPrefix(b, []byte("goroutine "))
+	b = b[:bytes.IndexByte(b, ' ')]
+	return strconv.ParseUint(string(b), 10, 64)
 }
