@@ -9,7 +9,7 @@ import (
 
 func TestRandom(t *testing.T) {
 	for range 100 {
-		fmt.Println(Random("🌟深圳职场-关于午休期间占用会议室的温馨提示🌟", 6))
+		fmt.Println(Random("ABCDEFGHIJKLMNOPQRSTUVWXYZ234567", 8*8))
 	}
 }
 
