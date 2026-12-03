@@ -105,7 +105,7 @@ func (db *DB) replay() error {
 		if n < headerSize {
 			return db.truncate(off)
 		}
-		if (string(h[:4]) != string(magic[:]) && string(h[:4]) != string(magicV2[:])) || crc32.ChecksumIEEE(h[:16]) != binary.BigEndian.Uint32(h[16:]) {
+		if (string(h[:4]) != string(magic[:]) && string(h[:4]) != string(magicV2[:]) && string(h[:4]) != string(magicV3[:])) || crc32.ChecksumIEEE(h[:16]) != binary.BigEndian.Uint32(h[16:]) {
 			return fmt.Errorf("jsondb: corrupt header at %d", off)
 		}
 		length := binary.BigEndian.Uint64(h[4:12])
@@ -118,6 +118,23 @@ func (db *DB) replay() error {
 		}
 		if crc32.ChecksumIEEE(payload) != binary.BigEndian.Uint32(h[12:16]) {
 			return fmt.Errorf("jsondb: corrupt record at %d", off)
+		}
+		if string(h[:4]) == string(magicV3[:]) {
+			var batch aofBatch
+			if err = json.Unmarshal(payload, &batch); err != nil {
+				return fmt.Errorf("jsondb: invalid AOF record at %d: %w", off, err)
+			}
+			if batch.IndexesChanged {
+				if err = validateIndexes(batch.Indexes); err != nil {
+					return err
+				}
+				db.indexDefs = batch.Indexes
+			}
+			if err = applyBatch(db.data, batch); err != nil {
+				return fmt.Errorf("jsondb: invalid AOF record at %d: %w", off, err)
+			}
+			off += int64(headerSize) + int64(length)
+			continue
 		}
 		var next state
 		var defs map[string][]Index
@@ -143,6 +160,9 @@ func (db *DB) replay() error {
 		off += db.live
 	}
 	db.total = off
+	if err := db.measureLive(); err != nil {
+		return err
+	}
 	_, err = db.file.Seek(0, io.SeekEnd)
 	return err
 }
@@ -169,12 +189,27 @@ func (db *DB) truncate(off int64) error {
 		return err
 	}
 	db.total = off
+	if err := db.measureLive(); err != nil {
+		return err
+	}
 	_, err := db.file.Seek(off, io.SeekStart)
 	return err
 }
 
-func record(s state) ([]byte, error) {
-	return makeRecord(s, nil)
+func (db *DB) measureLive() error {
+	if db.total == 0 {
+		db.live = 0
+		return nil
+	}
+	b, err := makeRecord(db.data, db.indexDefs)
+	if err != nil {
+		return err
+	}
+	db.live = int64(len(b))
+	if db.live > db.total {
+		db.live = db.total
+	}
+	return nil
 }
 
 func makeRecord(s state, defs map[string][]Index) ([]byte, error) {
@@ -208,7 +243,8 @@ func (db *DB) commitIndexes(s state, defs map[string][]Index) error {
 	if err != nil {
 		return err
 	}
-	b, err := makeRecord(s, defs)
+	batch := changes(db.data, s, db.indexDefs, defs)
+	b, err := aofRecord(batch)
 	if err != nil {
 		return err
 	}
@@ -223,11 +259,15 @@ func (db *DB) commitIndexes(s state, defs map[string][]Index) error {
 		db.failed = true
 		return err
 	}
+	live := estimatedLiveAfter(db.live, db.data, s, batch, db.indexDefs, defs)
 	db.data = s
 	db.indexDefs = defs
 	db.indexData = indexes
 	db.total += int64(len(b))
-	db.live = int64(len(b))
+	db.live = live
+	if db.live > db.total {
+		db.live = db.total
+	}
 	if db.total > minCompactionSize && float64(db.total-db.live)/float64(db.total) >= db.threshold {
 		_ = db.compact()
 	}
