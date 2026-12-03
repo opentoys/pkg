@@ -131,24 +131,24 @@ err = users.DropIndex(ctx, "age", jsondb.IndexSkipTable)
 
 以下示例使用 `jsondb.Map`（下表简写为 `Map`），适用于 `Find`、`Update`、`Delete` 的过滤参数以及聚合管道的 `$match`。同一个过滤对象内的条件同时生效；字段可以直接赋值表示相等，例如 `Map{"status": "active"}`。
 
-| 操作符 | 含义 | 简单示例 |
-| --- | --- | --- |
-| `$eq` | 字段存在且等于指定值 | `Map{"age": Map{"$eq": 18}}` |
-| `$ne` | 字段不存在或不等于指定值 | `Map{"status": Map{"$ne": "disabled"}}` |
-| `$gt` | 字段大于指定值 | `Map{"age": Map{"$gt": 18}}` |
-| `$gte` | 字段大于或等于指定值 | `Map{"age": Map{"$gte": 18}}` |
-| `$lt` | 字段小于指定值 | `Map{"age": Map{"$lt": 65}}` |
-| `$lte` | 字段小于或等于指定值 | `Map{"age": Map{"$lte": 65}}` |
-| `$in` | 字段存在且等于数组中的任一完整值 | `Map{"status": Map{"$in": []any{"active", "pending"}}}` |
-| `$nin` | 字段不存在，或不等于数组中的任何完整值 | `Map{"status": Map{"$nin": []any{"disabled", "pending"}}}` |
-| `$and` | 数组中的条件全部满足 | `Map{"$and": []Map{{"age": Map{"$gte": 18}}, {"active": true}}}` |
-| `$or` | 数组中的至少一个条件满足 | `Map{"$or": []Map{{"role": "admin"}, {"active": true}}}` |
-| `$nor` | 数组中的条件均不满足 | `Map{"$nor": []Map{{"role": "admin"}, {"active": true}}}` |
-| `$not` | 字段条件不满足 | `Map{"age": Map{"$not": Map{"$gte": 18}}}` |
-| `$regex` | 字符串匹配 Go 正则表达式 | `Map{"name": Map{"$regex": "^A"}}` |
-| `$type` | 字段的 JSON 类型匹配 | `Map{"name": Map{"$type": "string"}}` |
-| `$size` | 数组长度等于指定值或满足比较条件 | `Map{"tags": Map{"$size": Map{"$gt": 2}}}` |
-| `$include` | 数组至少有一个元素等于指定值或满足字段条件 | `Map{"tags": Map{"$include": Map{"$regex": "^go"}}}` |
+| 操作符     | 含义                                       | 简单示例                                                         |
+| ---------- | ------------------------------------------ | ---------------------------------------------------------------- |
+| `$eq`      | 字段存在且等于指定值                       | `Map{"age": Map{"$eq": 18}}`                                     |
+| `$ne`      | 字段不存在或不等于指定值                   | `Map{"status": Map{"$ne": "disabled"}}`                          |
+| `$gt`      | 字段大于指定值                             | `Map{"age": Map{"$gt": 18}}`                                     |
+| `$gte`     | 字段大于或等于指定值                       | `Map{"age": Map{"$gte": 18}}`                                    |
+| `$lt`      | 字段小于指定值                             | `Map{"age": Map{"$lt": 65}}`                                     |
+| `$lte`     | 字段小于或等于指定值                       | `Map{"age": Map{"$lte": 65}}`                                    |
+| `$in`      | 字段存在且等于数组中的任一完整值           | `Map{"status": Map{"$in": []any{"active", "pending"}}}`          |
+| `$nin`     | 字段不存在，或不等于数组中的任何完整值     | `Map{"status": Map{"$nin": []any{"disabled", "pending"}}}`       |
+| `$and`     | 数组中的条件全部满足                       | `Map{"$and": []Map{{"age": Map{"$gte": 18}}, {"active": true}}}` |
+| `$or`      | 数组中的至少一个条件满足                   | `Map{"$or": []Map{{"role": "admin"}, {"active": true}}}`         |
+| `$nor`     | 数组中的条件均不满足                       | `Map{"$nor": []Map{{"role": "admin"}, {"active": true}}}`        |
+| `$not`     | 字段条件不满足                             | `Map{"age": Map{"$not": Map{"$gte": 18}}}`                       |
+| `$regex`   | 字符串匹配 Go 正则表达式                   | `Map{"name": Map{"$regex": "^A"}}`                               |
+| `$type`    | 字段的 JSON 类型匹配                       | `Map{"name": Map{"$type": "string"}}`                            |
+| `$size`    | 数组长度等于指定值或满足比较条件           | `Map{"tags": Map{"$size": Map{"$gt": 2}}}`                       |
+| `$include` | 数组至少有一个元素等于指定值或满足字段条件 | `Map{"tags": Map{"$include": Map{"$regex": "^go"}}}`             |
 
 `$and`、`$or` 和 `$nor` 需要非空条件数组；同一字段可组合多个比较条件，例如 `Map{"age": Map{"$gte": 18, "$lt": 65}}`。大小比较只支持同类型的数字或字符串，其他类型不匹配。`$in` 和 `$nin` 按完整值比较，不会遍历文档中的数组。`$type` 支持 `string`、`number`（或 `double`）、`bool`（或 `boolean`）、`object`、`array` 和 `null`。字段名仅匹配顶层字段，不解析点号路径。`OpExists` 常量已预留，但当前尚未实现 `$exists` 查询。
 
@@ -161,18 +161,18 @@ rows, err := users.Find(ctx, jsondb.Map{
     "age": jsondb.Map{jsondb.OpGte: 18},
     jsondb.OpSort: jsondb.Map{"age": false},
     jsondb.OpSkip: 5, jsondb.OpLimit: 10,
-}, map[string]bool{"name": true, "age": true})
+}, Select{"name": true, "age": true})
 ```
 
 ### 字段投影
 
-`Find` 的第三个参数是 `map[string]bool`：传入 `nil` 或空 map 返回全部字段。有任意 `true` 时，仅返回标为 `true` 的字段；全部为 `false` 时返回其他所有字段。混用时，未指定字段也被隐藏，`false` 字段明确隐藏；`_id` 与其他字段遵循相同规则。不存在的字段会被忽略。投影在筛选、排序和分页之后执行。
+`Find` 的第三个参数是 `Select`：传入 `nil` 或空 map 返回全部字段。有任意 `true` 时，仅返回标为 `true` 的字段；全部为 `false` 时返回其他所有字段。混用时，未指定字段也被隐藏，`false` 字段明确隐藏；`_id` 与其他字段遵循相同规则。不存在的字段会被忽略。投影在筛选、排序和分页之后执行。
 
 ```go
 // 只返回 name 和 age（不自动包含 _id）
-rows, err := users.Find(ctx, nil, map[string]bool{"name": true, "age": true})
+rows, err := users.Find(ctx, nil, Select{"name": true, "age": true})
 // 返回除 password 外的所有字段
-rows, err = users.Find(ctx, nil, map[string]bool{"password": false})
+rows, err = users.Find(ctx, nil, Select{"password": false})
 ```
 
 ### 自定义查询操作符
@@ -195,12 +195,12 @@ rows, err := users.Find(ctx, jsondb.Map{"name": jsondb.Map{"$startsWith": "Al"}}
 
 更新对象按字段指定，普通值直接赋值，例如 `Map{"active": true}`。以下示例为 `Update` 的第三个参数：
 
-| 操作符 | 含义 | 简单示例 |
-| --- | --- | --- |
-| `$set` | 显式设置字段值 | `Map{"active": Map{"$set": true}}` |
-| `$unset` | 删除字段，操作符的值被忽略 | `Map{"obsolete": Map{"$unset": true}}` |
-| `$inc` | 给数值字段增加指定数值；字段不存在时从零开始 | `Map{"age": Map{"$inc": 1}}` |
-| `$dcr` | 给数值字段减去指定数值；字段不存在时从零开始 | `Map{"age": Map{"$dcr": 1}}` |
+| 操作符   | 含义                                         | 简单示例                               |
+| -------- | -------------------------------------------- | -------------------------------------- |
+| `$set`   | 显式设置字段值                               | `Map{"active": Map{"$set": true}}`     |
+| `$unset` | 删除字段，操作符的值被忽略                   | `Map{"obsolete": Map{"$unset": true}}` |
+| `$inc`   | 给数值字段增加指定数值；字段不存在时从零开始 | `Map{"age": Map{"$inc": 1}}`           |
+| `$dcr`   | 给数值字段减去指定数值；字段不存在时从零开始 | `Map{"age": Map{"$dcr": 1}}`           |
 
 可组合不同字段的操作，例如：
 
@@ -234,13 +234,13 @@ groups, err := users.Aggregate(ctx, []jsondb.Map{
 })
 ```
 
-| 管道阶段 | 用途 |
-| --- | --- |
-| `$match` | 使用查询过滤条件筛选当前结果。 |
+| 管道阶段 | 用途                                                                           |
+| -------- | ------------------------------------------------------------------------------ |
+| `$match` | 使用查询过滤条件筛选当前结果。                                                 |
 | `$group` | 按 `_id` 分组，并计算各输出字段。`_id` 为 `"$字段名"` 或 `nil`（全部归一组）。 |
-| `$sort` | 按一个字段排序，`1` 升序、`-1` 降序。 |
-| `$skip` | 跳过指定数量的结果，允许 0。 |
-| `$limit` | 最多返回指定数量的结果，必须大于 0。 |
+| `$sort`  | 按一个字段排序，`1` 升序、`-1` 降序。                                          |
+| `$skip`  | 跳过指定数量的结果，允许 0。                                                   |
+| `$limit` | 最多返回指定数量的结果，必须大于 0。                                           |
 
 `$group` 支持 `$sum`、`$avg`、`$min`、`$max` 和 `$count` 累加器。`$sum: 1` 或 `$count: {}` 统计组内文档数；其他累加器接受 `"$字段名"` 或数值常量。`$sum` 和 `$avg` 跳过缺失或 `null` 的值；当前实现的所有数值累加器遇到非数值会返回错误。没有有效值时 `$sum` 为 0，`$avg`、`$min`、`$max` 为 `null`。没有匹配文档时返回空列表。
 
@@ -265,8 +265,6 @@ if err != nil {
 `Transaction` 将跨集合操作作为一次提交；回调返回错误时回滚。`tx.Collection` 返回事务内集合句柄。
 
 ### 显式提交或回滚
-
-
 
 ```go
 tx, err := db.Begin(ctx)

@@ -21,3 +21,5 @@ vendor/
 go.work
 .DS_Store
 .vscode/
+
+*.db

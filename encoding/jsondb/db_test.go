@@ -2,13 +2,68 @@ package jsondb
 
 import (
 	"context"
+	"crypto/md5"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
+
+func TestData(t *testing.T) {
+	ctx := context.Background()
+	db, e := Open("data.db")
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer db.Close()
+
+	user := db.Collection("users")
+	// post := db.Collection("posts")
+	// comment := db.Collection("comments")
+
+	// user.CreateIndex(ctx, "phone", IndexUnique)
+	// user.CreateIndex(ctx, "name", IndexSkipTable)
+
+	fmt.Println(user.Indexes(ctx))
+
+	var users = make([]Map, 0, 10000)
+	for k := range 10000 {
+		s := strconv.FormatInt(int64(k), 10)
+		users = append(users, Map{
+			"name":        "hello " + s,
+			"phone":       "523456789 " + s,
+			"pwd":         md5.Sum([]byte(s)),
+			"created_on":  time.Now().Format(time.DateTime),
+			"modified_on": time.Now().Format(time.DateTime),
+		})
+	}
+	fmt.Println(user.Insert(ctx, users...))
+
+	user.Update(ctx, Map{"phone": "523456789 1"}, Map{"name": "asdkjxxxxx"})
+
+	rows, err := user.Aggregate(ctx, []Map{
+		{OpGroup: Map{Id: nil, "count": Map{OpCount: Map{}}}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	count := float64(0)
+	if len(rows) > 0 {
+		count = rows[0]["count"].(float64)
+	}
+	fmt.Println("count:", count)
+
+	var now = time.Now()
+	fmt.Println(user.Find(ctx, Map{"phone": "523456789 1"}, Select{}))
+	// fmt.Println(user.Find(ctx, Map{"name": Map{OpGte: "hello 9980"}, OpSort: Map{"name": OpAsc}}, Select{}))
+	fmt.Println(time.Since(now))
+
+}
 
 func TestDatabaseIsolation(t *testing.T) {
 	ctx := context.Background()
@@ -491,21 +546,21 @@ func TestFindProjection(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {
-		projection map[string]bool
+		projection Select
 		want       Map
 	}{
 		{nil, Map{"_id": "a", "name": "Alice", "age": float64(30), "nested": Map{"x": float64(1)}}},
-		{map[string]bool{}, Map{"_id": "a", "name": "Alice", "age": float64(30), "nested": Map{"x": float64(1)}}},
-		{map[string]bool{"name": true, "missing": true}, Map{"name": "Alice"}},
-		{map[string]bool{"age": false, "_id": false}, Map{"name": "Alice", "nested": Map{"x": float64(1)}}},
-		{map[string]bool{"name": true, "age": false}, Map{"name": "Alice"}},
+		{Select{}, Map{"_id": "a", "name": "Alice", "age": float64(30), "nested": Map{"x": float64(1)}}},
+		{Select{"name": true, "missing": true}, Map{"name": "Alice"}},
+		{Select{"age": false, "_id": false}, Map{"name": "Alice", "nested": Map{"x": float64(1)}}},
+		{Select{"name": true, "age": false}, Map{"name": "Alice"}},
 	} {
 		rows, e := c.Find(ctx, Map{"_id": "a"}, tc.projection)
 		if e != nil || len(rows) != 1 || !reflect.DeepEqual(rows[0], tc.want) {
 			t.Fatalf("projection %v: %v %v", tc.projection, rows, e)
 		}
 	}
-	rows, err := c.Find(ctx, Map{OpSort: Map{"age": false}, OpLimit: 1}, map[string]bool{"name": true})
+	rows, err := c.Find(ctx, Map{OpSort: Map{"age": false}, OpLimit: 1}, Select{"name": true})
 	if err != nil || len(rows) != 1 || rows[0]["name"] != "Alice" {
 		t.Fatalf("sort before projection: %v %v", rows, err)
 	}

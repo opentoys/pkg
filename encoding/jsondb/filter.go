@@ -31,6 +31,8 @@ const (
 	OpNot = "$not"
 	OpNor = "$nor"
 
+	OpDesc  = true     // order desc
+	OpAsc   = false    // order asc
 	OpSort  = "$sort"  // { field1: true, field2: false }
 	OpSkip  = "$skip"  // {$skip:  10}
 	OpLimit = "$limit" // {$limit: 10}

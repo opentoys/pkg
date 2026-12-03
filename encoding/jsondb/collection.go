@@ -113,7 +113,7 @@ func (c *Collection) Insert(ctx context.Context, docs ...Map) error {
 	})
 }
 
-func (c *Collection) Find(ctx context.Context, filter Map, projection map[string]bool) ([]Map, error) {
+func (c *Collection) Find(ctx context.Context, filter Map, projection Select) ([]Map, error) {
 	query, o, err := findQuery(filter)
 	if err != nil {
 		return nil, err

@@ -16,6 +16,7 @@ import (
 	"sync"
 )
 
+type Select = map[string]bool
 type Map = map[string]any
 type state map[string]map[string]Map
 type Option func(*DB)
