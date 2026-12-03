@@ -126,7 +126,7 @@ func validCodecValue(v any) bool {
 	}
 }
 
-var magicV4 = [4]byte{'J', 'D', 'B', 4}
+var magicV5 = [4]byte{'J', 'D', 'B', 4}
 
 type codecRecord struct {
 	Batch    *aofBatch
@@ -134,20 +134,27 @@ type codecRecord struct {
 }
 
 func (db *DB) customRecord(record codecRecord) ([]byte, error) {
-	encoded, err := db.codecs[db.codecName].Marshal(record)
+	name := db.codecName
+	var encoded []byte
+	var err error
+	if name == "" {
+		name = "json"
+		encoded, err = json.Marshal(record)
+	} else {
+		encoded, err = db.codecs[name].Marshal(record)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("jsondb: codec %q encode: %w", db.codecName, err)
 	}
-	p := make([]byte, 1+len(db.codecName)+len(encoded))
-	p[0] = byte(len(db.codecName))
-	copy(p[1:], db.codecName)
-	copy(p[1+len(db.codecName):], encoded)
-	b := make([]byte, headerSize+len(p))
-	copy(b, magicV4[:])
+	b := make([]byte, headerSize+1+len(name)+len(encoded))
+	p := b[headerSize:]
+	p[0] = byte(len(name))
+	copy(p[1:], name)
+	copy(p[1+len(name):], encoded)
+	copy(b, magicV5[:])
 	binary.BigEndian.PutUint64(b[4:12], uint64(len(p)))
 	binary.BigEndian.PutUint32(b[12:16], crc32.ChecksumIEEE(p))
 	binary.BigEndian.PutUint32(b[16:20], crc32.ChecksumIEEE(b[:16]))
-	copy(b[headerSize:], p)
 	return b, nil
 }
 func (db *DB) decodeRecord(payload []byte) (codecRecord, error) {
@@ -156,11 +163,15 @@ func (db *DB) decodeRecord(payload []byte) (codecRecord, error) {
 		return record, errors.New("jsondb: invalid codec record")
 	}
 	name := string(payload[1 : 1+int(payload[0])])
-	codec, ok := db.codecs[name]
-	if !ok {
+	var err error
+	if name == "json" {
+		err = json.Unmarshal(payload[1+int(payload[0]):], &record)
+	} else if codec, ok := db.codecs[name]; ok {
+		err = codec.Unmarshal(payload[1+int(payload[0]):], &record)
+	} else {
 		return record, fmt.Errorf("jsondb: codec %q not registered", name)
 	}
-	if err := codec.Unmarshal(payload[1+int(payload[0]):], &record); err != nil {
+	if err != nil {
 		return record, fmt.Errorf("jsondb: codec %q decode: %w", name, err)
 	}
 	if (record.Batch == nil) == (record.Snapshot == nil) {

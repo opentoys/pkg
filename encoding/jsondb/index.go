@@ -31,19 +31,17 @@ type fieldIndex struct {
 }
 
 type collectionIndexes struct {
-	ids    []string
-	fields map[string][]*fieldIndex
+	ids     []string
+	numbers map[string]uint32
+	free    []uint32
+	fields  map[string][]*fieldIndex
 }
 
 func (c *Collection) indexesForState(s state) (*collectionIndexes, error) {
 	if c.tx == nil {
 		return c.db.indexData[c.name], nil
 	}
-	indexes, err := buildIndexesState(s, c.tx.db.indexDefs, false)
-	if err != nil {
-		return nil, err
-	}
-	return indexes[c.name], nil
+	return nil, nil
 }
 
 func validIndex(i Index) bool {
@@ -82,10 +80,6 @@ func ordered(v any) bool {
 	return false
 }
 
-func buildIndexes(s state, defs map[string][]Index) (map[string]*collectionIndexes, error) {
-	return buildIndexesState(s, defs, true)
-}
-
 func canonicalIndexValue(v any) any {
 	switch x := v.(type) {
 	case float64:
@@ -108,7 +102,7 @@ func canonicalIndexValue(v any) any {
 	return v
 }
 
-func buildIndexesState(s state, defs map[string][]Index, enforceUnique bool) (map[string]*collectionIndexes, error) {
+func buildIndexes(s state, defs map[string][]Index) (map[string]*collectionIndexes, error) {
 	result := map[string]*collectionIndexes{}
 	names := make(map[string]struct{}, len(s)+len(defs))
 	for name := range s {
@@ -123,7 +117,7 @@ func buildIndexesState(s state, defs map[string][]Index, enforceUnique bool) (ma
 		if uint64(len(docs)) > uint64(math.MaxUint32)+1 {
 			return nil, errors.New("jsondb: bitmap document IDs exhausted")
 		}
-		c := &collectionIndexes{fields: map[string][]*fieldIndex{}}
+		c := &collectionIndexes{fields: map[string][]*fieldIndex{}, numbers: map[string]uint32{}}
 		c.fields[Id] = []*fieldIndex{{numbers: &skipList[float64]{}, text: &skipList[string]{}}}
 		for _, def := range list {
 			if def.Field == Id && def.Type == IndexSkipTable {
@@ -149,6 +143,7 @@ func buildIndexesState(s state, defs map[string][]Index, enforceUnique bool) (ma
 		}
 		sort.Strings(c.ids)
 		for n, id := range c.ids {
+			c.numbers[id] = uint32(n)
 			doc := docs[id]
 			for field, list := range c.fields {
 				value, exists := doc[field]
@@ -161,7 +156,7 @@ func buildIndexesState(s state, defs map[string][]Index, enforceUnique bool) (ma
 						if err != nil {
 							return nil, err
 						}
-						if !idx.unique.insert(string(key), uint32(n)) && enforceUnique {
+						if !idx.unique.insert(string(key), uint32(n)) {
 							return nil, fmt.Errorf("jsondb: duplicate value for unique index %q in collection %q", field, name)
 						}
 					}
@@ -247,7 +242,7 @@ func (c *Collection) changeIndex(ctx context.Context, index Index, create bool) 
 			defs[c.name] = list
 		}
 	}
-	return c.db.commitIndexes(c.db.data, defs)
+	return c.db.commitIndexes(ctx, c.db.data, defs)
 }
 
 // CreateIndex creates a persistent single-field index.
@@ -411,4 +406,64 @@ func candidates(indexes *collectionIndexes, q Map) idSet {
 		}
 	}
 	return result
+}
+
+func (idx *collectionIndexes) allocate(id string) uint32 {
+	var number uint32
+	if len(idx.free) > 0 {
+		number = idx.free[len(idx.free)-1]
+		idx.free = idx.free[:len(idx.free)-1]
+		idx.ids[number] = id
+	} else {
+		number = uint32(len(idx.ids))
+		idx.ids = append(idx.ids, id)
+	}
+	idx.numbers[id] = number
+	return number
+}
+
+func (idx *collectionIndexes) release(id string) {
+	number := idx.numbers[id]
+	delete(idx.numbers, id)
+	idx.ids[number] = ""
+	idx.free = append(idx.free, number)
+}
+
+func checkUnique(idx *collectionIndexes, name string, after, changed map[string]Map) error {
+	if idx == nil {
+		return nil
+	}
+	seen := map[*fieldIndex]map[string]bool{}
+	for _, d := range after {
+		for field, list := range idx.fields {
+			value, exists := d[field]
+			if !exists {
+				continue
+			}
+			for _, index := range list {
+				if index.unique == nil {
+					continue
+				}
+				encoded, err := json.Marshal(canonicalIndexValue(value))
+				if err != nil {
+					return err
+				}
+				key := string(encoded)
+				if seen[index] == nil {
+					seen[index] = map[string]bool{}
+				}
+				found := false
+				index.unique.lookup(OpEq, key).each(func(n uint32) {
+					if _, ok := changed[idx.ids[n]]; !ok {
+						found = true
+					}
+				})
+				if found || seen[index][key] {
+					return fmt.Errorf("jsondb: duplicate value for unique index %q in collection %q", field, name)
+				}
+				seen[index][key] = true
+			}
+		}
+	}
+	return nil
 }

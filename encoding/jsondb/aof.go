@@ -1,16 +1,12 @@
 package jsondb
 
 import (
-	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"hash/crc32"
 	"reflect"
 	"sort"
 )
-
-var magicV3 = [4]byte{'J', 'D', 'B', 3}
 
 type aofOperation struct {
 	Collection string   `json:"collection"`
@@ -82,20 +78,6 @@ func changes(old, next state, oldDefs, nextDefs map[string][]Index) aofBatch {
 		}
 	}
 	return batch
-}
-
-func aofRecord(batch aofBatch) ([]byte, error) {
-	p, err := json.Marshal(batch)
-	if err != nil {
-		return nil, err
-	}
-	b := make([]byte, headerSize+len(p))
-	copy(b, magicV3[:])
-	binary.BigEndian.PutUint64(b[4:12], uint64(len(p)))
-	binary.BigEndian.PutUint32(b[12:16], crc32.ChecksumIEEE(p))
-	binary.BigEndian.PutUint32(b[16:20], crc32.ChecksumIEEE(b[:16]))
-	copy(b[headerSize:], p)
-	return b, nil
 }
 
 func applyBatch(s state, batch aofBatch) error {

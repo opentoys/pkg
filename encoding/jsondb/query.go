@@ -1,6 +1,7 @@
 package jsondb
 
 import (
+	"container/heap"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -268,6 +269,17 @@ func (matcher *matcher) match(d Map, q Map) (bool, error) {
 	return result, nil
 }
 
+type resultHeap struct {
+	docs []Map
+	less func(Map, Map) bool
+}
+
+func (h resultHeap) Len() int           { return len(h.docs) }
+func (h resultHeap) Less(i, j int) bool { return h.less(h.docs[j], h.docs[i]) }
+func (h resultHeap) Swap(i, j int)      { h.docs[i], h.docs[j] = h.docs[j], h.docs[i] }
+func (h *resultHeap) Push(v any)        { h.docs = append(h.docs, v.(Map)) }
+func (h *resultHeap) Pop() any          { n := len(h.docs) - 1; v := h.docs[n]; h.docs = h.docs[:n]; return v }
+
 func filtered(s state, name string, filter Map, opts findOptions, operators map[string]Operator, indexes *collectionIndexes) ([]Map, error) {
 	if opts.Skip < 0 || opts.Limit < 0 {
 		return nil, errors.New("jsondb: negative pagination")
@@ -295,6 +307,52 @@ func filtered(s state, name string, filter Map, opts findOptions, operators map[
 	}
 	out := []Map{}
 	docs := s[name]
+	less := func(a, b Map) bool {
+		for _, field := range opts.Sort {
+			x, y := a[field.Field], b[field.Field]
+			c, ok := compare(x, y)
+			if !ok {
+				xb, _ := json.Marshal(x)
+				yb, _ := json.Marshal(y)
+				c = strings.Compare(string(xb), string(yb))
+			}
+			if c != 0 {
+				if field.Desc {
+					return c > 0
+				}
+				return c < 0
+			}
+		}
+		return a[Id].(string) < b[Id].(string)
+	}
+	// Mixed types can make the existing comparison non-transitive.
+	useHeap := opts.Limit > 0 && opts.Skip <= math.MaxInt-opts.Limit && opts.Skip+opts.Limit < len(docs)/2
+	if useHeap {
+		for _, field := range opts.Sort {
+			kind := ""
+			for _, d := range docs {
+				var k string
+				switch d[field.Field].(type) {
+				case float64:
+					k = "number"
+				case string:
+					k = "string"
+				default:
+					k = "other"
+				}
+				if kind != "" && kind != k {
+					useHeap = false
+					break
+				}
+				kind = k
+			}
+			if !useHeap {
+				break
+			}
+		}
+	}
+	h := &resultHeap{less: less}
+	keep := opts.Skip + opts.Limit
 	var ids idSet
 	if len(operators) == 0 {
 		ids = candidates(indexes, q)
@@ -305,7 +363,14 @@ func filtered(s state, name string, filter Map, opts findOptions, operators map[
 			return e
 		}
 		if ok {
-			out = append(out, d)
+			if !useHeap {
+				out = append(out, d)
+			} else if h.Len() < keep {
+				heap.Push(h, d)
+			} else if less(d, h.docs[0]) {
+				h.docs[0] = d
+				heap.Fix(h, 0)
+			}
 		}
 		return nil
 	}
@@ -322,24 +387,10 @@ func filtered(s state, name string, filter Map, opts findOptions, operators map[
 			}
 		}
 	}
-	sort.Slice(out, func(i, j int) bool {
-		for _, s := range opts.Sort {
-			a, b := out[i][s.Field], out[j][s.Field]
-			c, ok := compare(a, b)
-			if !ok {
-				ab, _ := json.Marshal(a)
-				bb, _ := json.Marshal(b)
-				c = strings.Compare(string(ab), string(bb))
-			}
-			if c != 0 {
-				if s.Desc {
-					return c > 0
-				}
-				return c < 0
-			}
-		}
-		return out[i][Id].(string) < out[j][Id].(string)
-	})
+	if useHeap {
+		out = h.docs
+	}
+	sort.Slice(out, func(i, j int) bool { return less(out[i], out[j]) })
 	if opts.Skip >= len(out) {
 		return []Map{}, nil
 	}

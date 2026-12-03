@@ -1,12 +1,13 @@
 package jsondb
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -29,13 +30,14 @@ func TestAOFIncrementalRecovery(t *testing.T) {
 	if _, err = db.file.ReadAt(buf, start); err != nil {
 		t.Fatal(err)
 	}
-	if string(buf[:4]) != string(magicV3[:]) {
+	if string(buf[:4]) != string(magicV5[:]) {
 		t.Fatal("expected incremental record")
 	}
-	var batch aofBatch
-	if err = json.Unmarshal(buf[headerSize:], &batch); err != nil {
+	record, err := db.decodeRecord(buf[headerSize:])
+	if err != nil {
 		t.Fatal(err)
 	}
+	batch := *record.Batch
 	if len(batch.Operations) != 1 {
 		t.Fatalf("operations: %+v", batch.Operations)
 	}
@@ -51,9 +53,10 @@ func TestAOFIncrementalRecovery(t *testing.T) {
 	if _, err = db.file.ReadAt(buf, start); err != nil {
 		t.Fatal(err)
 	}
-	if err = json.Unmarshal(buf[headerSize:], &batch); err != nil {
+	if record, err = db.decodeRecord(buf[headerSize:]); err != nil {
 		t.Fatal(err)
 	}
+	batch = *record.Batch
 	if len(batch.Operations) != 1 || !batch.Operations[0].Delete || batch.Operations[0].ID != "b" || batch.Operations[0].Insert != nil {
 		t.Fatalf("unexpected delete: %+v", batch.Operations)
 	}
@@ -131,3 +134,31 @@ func TestAOFTornTransaction(t *testing.T) {
 		}
 	}
 }
+
+func TestRejectLegacyRecordsWithoutChangingFile(t *testing.T) {
+	for version := byte(1); version <= 3; version++ {
+		t.Run(string(rune('0'+version)), func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "db")
+			original := []byte{'J', 'D', 'B', version, 0}
+			if err := os.WriteFile(path, original, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if db, err := Open(path); err == nil {
+				db.Close()
+				t.Fatal("legacy record accepted")
+			} else if !strings.Contains(err.Error(), "unsupported record version") {
+				t.Fatal(err)
+			}
+			got, err := os.ReadFile(path)
+			if err != nil || !bytes.Equal(got, original) {
+				t.Fatalf("file changed: %x %v", got, err)
+			}
+		})
+	}
+}
+
+func aofRecord(batch aofBatch) ([]byte, error) {
+	return (&DB{}).customRecord(codecRecord{Batch: &batch})
+}
+
+func (db *DB) commit(s state) error { return db.commitIndexes(context.Background(), s, db.indexDefs) }

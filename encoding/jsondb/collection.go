@@ -24,7 +24,7 @@ func (c *Collection) read(ctx context.Context, fn func(state) error) error {
 		if err := c.tx.ctx.Err(); err != nil {
 			return err
 		}
-		return fn(c.tx.data)
+		return fn(c.tx.view(c.name))
 	}
 	c.db.mu.RLock()
 	defer c.db.mu.RUnlock()
@@ -34,83 +34,11 @@ func (c *Collection) read(ctx context.Context, fn func(state) error) error {
 	return fn(c.db.data)
 }
 
-func (c *Collection) write(ctx context.Context, fn func(state) error) error {
-	if ctx == nil {
-		return errors.New("jsondb: nil context")
-	}
-	if c.name == "" {
-		return errors.New("jsondb: empty collection name")
-	}
-	if c.tx != nil {
-		if !c.tx.active {
-			return errors.New("jsondb: transaction closed")
-		}
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		if err := c.tx.ctx.Err(); err != nil {
-			return err
-		}
-		s, e := cloneState(c.tx.data)
-		if e != nil {
-			return e
-		}
-		if e = fn(s); e != nil {
-			return e
-		}
-		if e = ctx.Err(); e != nil {
-			return e
-		}
-		if e = c.tx.ctx.Err(); e != nil {
-			return e
-		}
-		for k := range c.tx.data {
-			delete(c.tx.data, k)
-		}
-		for k, v := range s {
-			c.tx.data[k] = v
-		}
-		return nil
-	}
-	return c.db.Transaction(ctx, func(tx *Tx) error { return fn(tx.data) })
-}
-
 func (c *Collection) Insert(ctx context.Context, docs ...Map) error {
-	return c.write(ctx, func(s state) error {
-		if len(docs) == 0 {
-			return errors.New("jsondb: no documents")
-		}
-		if s[c.name] == nil {
-			s[c.name] = map[string]Map{}
-		}
-		for _, doc := range docs {
-			v, e := normalize(doc)
-			if e != nil {
-				return e
-			}
-			d, ok := v.(map[string]any)
-			if !ok || d == nil {
-				return errors.New("jsondb: invalid document")
-			}
-			id, exists := d[Id]
-			if !exists {
-				id, e = newID()
-				if e != nil {
-					return e
-				}
-				d[Id] = id
-			}
-			key, ok := id.(string)
-			if !ok || key == "" {
-				return errors.New("jsondb: _id must be a nonempty string")
-			}
-			if _, ok = s[c.name][key]; ok {
-				return fmt.Errorf("jsondb: duplicate _id %q", key)
-			}
-			s[c.name][key] = d
-		}
-		return nil
-	})
+	if c.tx != nil {
+		return c.txInsert(ctx, docs)
+	}
+	return c.insertIncremental(ctx, docs)
 }
 
 func (c *Collection) Find(ctx context.Context, filter Map, projection Select) ([]Map, error) {
@@ -158,110 +86,87 @@ func (c *Collection) Find(ctx context.Context, filter Map, projection Select) ([
 }
 
 func (c *Collection) Update(ctx context.Context, filter, update Map) (int, error) {
-	count := 0
-	err := c.write(ctx, func(s state) error {
-		v, e := normalize(update)
-		if e != nil {
-			return e
-		}
-		u, ok := v.(map[string]any)
-		if !ok || len(u) == 0 {
-			return errors.New("jsondb: invalid update")
-		}
-		for field, value := range u {
-			if field == Id || field == "" || strings.HasPrefix(field, Op) {
-				return errors.New("jsondb: invalid update field")
-			}
-			if ops, ok := value.(map[string]any); ok {
-				for op, arg := range ops {
-					if !strings.HasPrefix(op, Op) {
-						continue
-					}
-					if len(ops) != 1 {
-						return errors.New("jsondb: update field requires one operator")
-					}
-					switch op {
-					case OpSet, OpUnset:
-					case OpInc, OpDcr:
-						if _, ok := arg.(float64); !ok {
-							return errors.New("jsondb: $inc requires numbers")
-						}
-					default:
-						return fmt.Errorf("jsondb: unsupported update %s", op)
-					}
-				}
-			}
-		}
-		indexes, e := c.indexesForState(s)
-		if e != nil {
-			return e
-		}
-		docs, e := filtered(s, c.name, filter, findOptions{}, c.operatorSnapshot(), indexes)
-		if e != nil {
-			return e
-		}
-		for _, d := range docs {
-			for k, x := range u {
-				if ops, ok := x.(map[string]any); ok {
-					if _, ok := ops[OpUnset]; ok {
-						delete(d, k)
-						continue
-					}
-					if v, ok := ops[OpSet]; ok {
-						d[k] = v
-						continue
-					}
-					v, inc := ops[OpInc]
-					if !inc {
-						v, inc = ops[OpDcr]
-						if inc {
-							v = -v.(float64)
-						}
-					}
-					if inc {
-						old := float64(0)
-						if current, ok := d[k]; ok {
-							var valid bool
-							old, valid = current.(float64)
-							if !valid {
-								return errors.New("jsondb: $inc target is not numeric")
-							}
-						}
-						d[k] = old + v.(float64)
-						continue
-					}
-				}
-				d[k] = x
-			}
-			count++
-		}
-		return nil
-	})
-	if err != nil {
-		return 0, err
+	if c.tx != nil {
+		return c.txUpdate(ctx, filter, update)
 	}
-	return count, nil
+	return c.updateIncremental(ctx, filter, update)
+}
+
+func normalizeUpdate(update Map) (Map, error) {
+	v, err := normalize(update)
+	if err != nil {
+		return nil, err
+	}
+	u, ok := v.(map[string]any)
+	if !ok || len(u) == 0 {
+		return nil, errors.New("jsondb: invalid update")
+	}
+	for field, value := range u {
+		if field == Id || field == "" || strings.HasPrefix(field, Op) {
+			return nil, errors.New("jsondb: invalid update field")
+		}
+		if ops, ok := value.(map[string]any); ok {
+			for op, arg := range ops {
+				if !strings.HasPrefix(op, Op) {
+					continue
+				}
+				if len(ops) != 1 {
+					return nil, errors.New("jsondb: update field requires one operator")
+				}
+				switch op {
+				case OpSet, OpUnset:
+				case OpInc, OpDcr:
+					if _, ok := arg.(float64); !ok {
+						return nil, errors.New("jsondb: $inc requires numbers")
+					}
+				default:
+					return nil, fmt.Errorf("jsondb: unsupported update %s", op)
+				}
+			}
+		}
+	}
+	return u, nil
+}
+
+func applyUpdate(d, u Map) error {
+	for k, x := range u {
+		if ops, ok := x.(map[string]any); ok {
+			if _, ok := ops[OpUnset]; ok {
+				delete(d, k)
+				continue
+			}
+			if v, ok := ops[OpSet]; ok {
+				d[k] = v
+				continue
+			}
+			v, inc := ops[OpInc]
+			if !inc {
+				v, inc = ops[OpDcr]
+				if inc {
+					v = -v.(float64)
+				}
+			}
+			if inc {
+				old := float64(0)
+				if current, ok := d[k]; ok {
+					var valid bool
+					old, valid = current.(float64)
+					if !valid {
+						return errors.New("jsondb: $inc target is not numeric")
+					}
+				}
+				d[k] = old + v.(float64)
+				continue
+			}
+		}
+		d[k] = x
+	}
+	return nil
 }
 
 func (c *Collection) Delete(ctx context.Context, filter Map) (int, error) {
-	count := 0
-	err := c.write(ctx, func(s state) error {
-		indexes, e := c.indexesForState(s)
-		if e != nil {
-			return e
-		}
-		docs, e := filtered(s, c.name, filter, findOptions{}, c.operatorSnapshot(), indexes)
-		if e != nil {
-			return e
-		}
-		for _, d := range docs {
-			delete(s[c.name], d[Id].(string))
-			count++
-		}
-		return nil
-	})
-	if err != nil {
-		return 0, err
+	if c.tx != nil {
+		return c.txDelete(ctx, filter)
 	}
-	return count, nil
+	return c.deleteIncremental(ctx, filter)
 }

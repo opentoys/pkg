@@ -7,7 +7,10 @@ import (
 )
 
 // bitmap uses sparse array containers and switches dense containers to bitmaps.
-type bitmap struct{ chunks map[uint16]*bitmapContainer }
+type bitmap struct {
+	chunks map[uint16]*bitmapContainer
+	count  uint64
+}
 
 type bitmapContainer struct {
 	array []uint16
@@ -24,7 +27,11 @@ func (b *bitmap) add(n uint32) {
 		b.chunks[hi] = c
 	}
 	if c.words != nil {
-		c.words[lo>>6] |= uint64(1) << (lo & 63)
+		mask := uint64(1) << (lo & 63)
+		if c.words[lo>>6]&mask == 0 {
+			c.words[lo>>6] |= mask
+			b.count++
+		}
 		return
 	}
 	p := sort.Search(len(c.array), func(i int) bool { return c.array[i] >= lo })
@@ -34,6 +41,7 @@ func (b *bitmap) add(n uint32) {
 	c.array = append(c.array, 0)
 	copy(c.array[p+1:], c.array[p:])
 	c.array[p] = lo
+	b.count++
 	if len(c.array) > 4096 {
 		c.words = make([]uint64, 1024)
 		for _, x := range c.array {
@@ -63,12 +71,17 @@ func (b *bitmap) remove(n uint32) {
 		return
 	}
 	if c.words != nil {
-		c.words[lo>>6] &^= uint64(1) << (lo & 63)
+		mask := uint64(1) << (lo & 63)
+		if c.words[lo>>6]&mask != 0 {
+			c.words[lo>>6] &^= mask
+			b.count--
+		}
 		return
 	}
 	p := sort.Search(len(c.array), func(i int) bool { return c.array[i] >= lo })
 	if p < len(c.array) && c.array[p] == lo {
 		c.array = append(c.array[:p], c.array[p+1:]...)
+		b.count--
 		if len(c.array) == 0 {
 			delete(b.chunks, hi)
 		}
@@ -94,16 +107,6 @@ func (b *bitmap) each(fn func(uint32)) {
 }
 
 func (b *bitmap) union(other *bitmap) { other.each(b.add) }
-
-func (b *bitmap) intersect(other *bitmap) *bitmap {
-	out := newBitmap()
-	b.each(func(n uint32) {
-		if other.contains(n) {
-			out.add(n)
-		}
-	})
-	return out
-}
 
 const skipLevels = 16
 
@@ -167,9 +170,7 @@ func (s *skipList[T]) remove(key T, id uint32) {
 		return
 	}
 	n.values.remove(id)
-	empty := true
-	n.values.each(func(uint32) { empty = false })
-	if empty {
+	if n.values.count == 0 {
 		for i := 0; i < skipLevels; i++ {
 			if prev[i].next[i] == n {
 				prev[i].next[i] = n.next[i]

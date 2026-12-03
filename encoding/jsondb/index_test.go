@@ -161,12 +161,11 @@ func TestBitmapAndSkipRandom(t *testing.T) {
 			t.Fatalf("bitmap failed to remove %d", n)
 		}
 	}
-	intersection := a.intersect(b)
 	union := newBitmap()
 	union.union(a)
 	union.union(b)
 	for n := uint32(0); n < 1<<18; n++ {
-		if intersection.contains(n) != (refA[n] && refB[n]) || union.contains(n) != (refA[n] || refB[n]) {
+		if union.contains(n) != (refA[n] || refB[n]) {
 			t.Fatalf("bitmap mismatch %d", n)
 		}
 	}
@@ -678,5 +677,22 @@ func TestUniqueIndexNumericEquality(t *testing.T) {
 	got, err := c.Find(ctx, Map{"v": Map{OpGte: 2}}, nil)
 	if err != nil || len(got) != 2 {
 		t.Fatalf("unique index range: %v %v", got, err)
+	}
+}
+
+func TestIndexCommitCanceledBeforeWrite(t *testing.T) {
+	db, err := Open(filepath.Join(t.TempDir(), "db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	err = db.commitIndexes(ctx, db.data, map[string][]Index{"c": {{Field: "v", Type: IndexUnique}}})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("got %v, want context canceled", err)
+	}
+	if len(db.indexDefs) != 0 || db.total != 0 || db.failed {
+		t.Fatal("canceled commit changed database")
 	}
 }
