@@ -24,7 +24,7 @@ func (c *Collection) Aggregate(ctx context.Context, pipeline []Map) ([]Map, erro
 	if err != nil {
 		return nil, err
 	}
-	operators := c.operatorSnapshot()
+	matcher := matcher{operators: c.operatorSnapshot()}
 	for _, item := range stages {
 		stage, ok := item.(map[string]any)
 		if !ok || len(stage) != 1 {
@@ -40,12 +40,12 @@ func (c *Collection) Aggregate(ctx context.Context, pipeline []Map) ([]Map, erro
 				if !ok {
 					return nil, errors.New("jsondb: $match requires an object")
 				}
-				if _, err := match(nil, filter, operators); err != nil {
+				if _, err := matcher.match(nil, filter); err != nil {
 					return nil, err
 				}
 				result := make([]Map, 0, len(docs))
 				for _, doc := range docs {
-					yes, err := match(doc, filter, operators)
+					yes, err := matcher.match(doc, filter)
 					if err != nil {
 						return nil, err
 					}

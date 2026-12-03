@@ -55,7 +55,12 @@ func compare(a, b any) (int, bool) {
 	return 0, false
 }
 
-func match(d Map, q Map, operators map[string]Operator) (bool, error) {
+type matcher struct {
+	operators map[string]Operator
+	regexps   map[string]*regexp.Regexp
+}
+
+func (matcher *matcher) match(d Map, q Map) (bool, error) {
 	result := true
 	for k, v := range q {
 		if k == OpAnd || k == OpOr || k == OpNor {
@@ -69,7 +74,7 @@ func match(d Map, q Map, operators map[string]Operator) (bool, error) {
 				if !ok {
 					return false, errors.New("jsondb: invalid logical filter")
 				}
-				m, e := match(d, sub, operators)
+				m, e := matcher.match(d, sub)
 				if e != nil {
 					return false, e
 				}
@@ -129,18 +134,18 @@ func match(d Map, q Map, operators map[string]Operator) (bool, error) {
 				if ok && exists {
 					length["value"] = float64(len(array))
 				}
-				matched, err := match(length, Map{"value": want}, operators)
+				matched, err := matcher.match(length, Map{"value": want})
 				if err != nil {
 					return false, err
 				}
 				m = ok && exists && matched
 			case OpInclude:
-				if _, err := match(nil, Map{"value": want}, operators); err != nil {
+				if _, err := matcher.match(nil, Map{"value": want}); err != nil {
 					return false, err
 				}
 				if array, ok := actual.([]any); ok && exists {
 					for _, value := range array {
-						matched, err := match(Map{"value": value}, Map{"value": want}, operators)
+						matched, err := matcher.match(Map{"value": value}, Map{"value": want})
 						if err != nil {
 							return false, err
 						}
@@ -155,9 +160,17 @@ func match(d Map, q Map, operators map[string]Operator) (bool, error) {
 				if !ok {
 					return false, errors.New("jsondb: $regex requires a string")
 				}
-				re, err := regexp.Compile(pattern)
-				if err != nil {
-					return false, fmt.Errorf("jsondb: invalid $regex: %w", err)
+				re := matcher.regexps[pattern]
+				if re == nil {
+					var err error
+					re, err = regexp.Compile(pattern)
+					if err != nil {
+						return false, fmt.Errorf("jsondb: invalid $regex: %w", err)
+					}
+					if matcher.regexps == nil {
+						matcher.regexps = make(map[string]*regexp.Regexp)
+					}
+					matcher.regexps[pattern] = re
 				}
 				str, ok := actual.(string)
 				m = exists && ok && re.MatchString(str)
@@ -193,7 +206,7 @@ func match(d Map, q Map, operators map[string]Operator) (bool, error) {
 						return false, errors.New("jsondb: $not requires an operator object")
 					}
 				}
-				matched, err := match(d, Map{k: sub}, operators)
+				matched, err := matcher.match(d, Map{k: sub})
 				if err != nil {
 					return false, err
 				}
@@ -230,7 +243,7 @@ func match(d Map, q Map, operators map[string]Operator) (bool, error) {
 					m = !m
 				}
 			default:
-				fn, ok := operators[op]
+				fn, ok := matcher.operators[op]
 				if !ok {
 					return false, fmt.Errorf("jsondb: unsupported operator %s", op)
 				}
@@ -271,7 +284,8 @@ func filtered(s state, name string, filter Map, opts findOptions, operators map[
 			return nil, errors.New("jsondb: invalid filter")
 		}
 	}
-	if _, e = match(nil, q, operators); e != nil {
+	matcher := matcher{operators: operators}
+	if _, e = matcher.match(nil, q); e != nil {
 		return nil, e
 	}
 	for _, s := range opts.Sort {
@@ -281,7 +295,7 @@ func filtered(s state, name string, filter Map, opts findOptions, operators map[
 	}
 	out := []Map{}
 	for _, d := range s[name] {
-		ok, e := match(d, q, operators)
+		ok, e := matcher.match(d, q)
 		if e != nil {
 			return nil, e
 		}

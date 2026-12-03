@@ -554,3 +554,20 @@ func TestCustomOperators(t *testing.T) {
 		t.Fatalf("mutated data: %v %v", rows, err)
 	}
 }
+
+func TestRegexCache(t *testing.T) {
+	m := matcher{}
+	filter := Map{"tags": Map{OpInclude: Map{OpRegex: "^go"}}}
+	for _, tags := range [][]any{{"go1", "other"}, {"other", "go2"}} {
+		ok, err := m.match(Map{"tags": tags}, filter)
+		if err != nil || !ok {
+			t.Fatalf("match: %v, %v", ok, err)
+		}
+		if len(m.regexps) != 1 || m.regexps["^go"] == nil {
+			t.Fatalf("unexpected regex cache: %v", m.regexps)
+		}
+	}
+	if _, err := m.match(nil, Map{"name": Map{OpRegex: "["}}); err == nil {
+		t.Fatal("invalid regex accepted")
+	}
+}
