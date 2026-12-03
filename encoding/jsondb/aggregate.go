@@ -23,7 +23,16 @@ func (c *Collection) Aggregate(ctx context.Context, pipeline []Map) ([]Map, erro
 	matcher := matcher{operators: c.operatorSnapshot()}
 	var first Map
 	if len(stages) > 0 && len(matcher.operators) == 0 && ctx != nil && ctx.Err() == nil {
-		if stage, ok := stages[0].(map[string]any); ok && len(stage) == 1 {
+		var filters []any
+		for len(stages) > 0 {
+			stage, ok := stages[0].(map[string]any)
+			if !ok || len(stage) != 1 {
+				break
+			}
+			if skip, ok := stage[OpSkip].(float64); ok && skip == 0 {
+				stages = stages[1:]
+				continue
+			}
 			if arg, ok := stage[OpMatch]; ok {
 				filter, ok := arg.(map[string]any)
 				if !ok {
@@ -32,12 +41,30 @@ func (c *Collection) Aggregate(ctx context.Context, pipeline []Map) ([]Map, erro
 				if _, err := matcher.match(nil, filter); err != nil {
 					return nil, err
 				}
-				first = filter
+				filters = append(filters, filter)
+				stages = stages[1:]
+				continue
+			}
+			break
+		}
+		if len(filters) == 1 {
+			first = filters[0].(map[string]any)
+		} else if len(filters) > 1 {
+			first = Map{OpAnd: filters}
+		}
+	}
+	var docs []Map
+	if len(stages) > 0 {
+		if stage, ok := stages[0].(map[string]any); ok && len(stage) == 1 {
+			if spec, ok := stage[OpGroup].(map[string]any); ok {
+				docs, err = c.aggregateGroupSource(ctx, first, spec, matcher.operators)
 				stages = stages[1:]
 			}
 		}
 	}
-	docs, err := c.Find(ctx, first, nil)
+	if docs == nil && err == nil {
+		docs, err = c.Find(ctx, first, nil)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -123,6 +150,78 @@ func (c *Collection) Aggregate(ctx context.Context, pipeline []Map) ([]Map, erro
 		}
 	}
 	return docs, nil
+}
+
+func (c *Collection) aggregateGroupSource(ctx context.Context, filter, spec Map, operators map[string]Operator) ([]Map, error) {
+	var out []Map
+	err := c.read(ctx, func(s state) error {
+		if filter == nil {
+			if name, ok := countOnly(spec); ok {
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+				out = []Map{}
+				if n := len(s[c.name]); n > 0 {
+					out = append(out, Map{Id: nil, name: float64(n)})
+				}
+				return nil
+			}
+		}
+		indexes, err := c.indexesForState(s)
+		if err != nil {
+			return err
+		}
+		docs, err := filtered(s, c.name, filter, findOptions{}, operators, indexes)
+		if err != nil {
+			return err
+		}
+		if err = ctx.Err(); err != nil {
+			return err
+		}
+		out, err = aggregateGroup(docs, spec)
+		if err != nil {
+			return err
+		}
+		copy, err := normalize(out)
+		if err != nil {
+			return err
+		}
+		out = make([]Map, 0, len(out))
+		for _, doc := range copy.([]any) {
+			out = append(out, doc.(map[string]any))
+		}
+		return nil
+	})
+	return out, err
+}
+
+func countOnly(spec Map) (string, bool) {
+	if len(spec) != 2 {
+		return "", false
+	}
+	id, ok := spec[Id]
+	if !ok || id != nil {
+		return "", false
+	}
+	for name, value := range spec {
+		if name == Id {
+			continue
+		}
+		if name == "" || strings.HasPrefix(name, Op) {
+			return "", false
+		}
+		ops, ok := value.(map[string]any)
+		if !ok || len(ops) != 1 {
+			return "", false
+		}
+		if count, ok := ops[OpCount].(map[string]any); ok && len(count) == 0 {
+			return name, true
+		}
+		if sum, ok := ops[OpSum].(float64); ok && sum == 1 {
+			return name, true
+		}
+	}
+	return "", false
 }
 
 type accumulator struct {
