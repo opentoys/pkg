@@ -1,0 +1,273 @@
+# jsondb
+
+单文件、嵌入式 JSON 文档数据库，仅依赖 Go 标准库。每个数据库文件只能由一个进程或一个 `DB` 实例打开；库不提供文件锁。
+
+```go
+db, err := jsondb.Open("data.jdb", jsondb.WithCompactionThreshold(0.5))
+if err != nil { /* handle error */ }
+defer db.Close()
+
+ctx := context.Background()
+users := db.Collection("users")
+err = users.Insert(ctx, jsondb.Map{"_id": "alice", "age": 20})
+n, err := users.Update(ctx,
+    jsondb.Map{"age": jsondb.Map{"$gte": 18}},
+    jsondb.Map{"age": jsondb.Map{"$inc": 1}, "active": true})
+
+rows, err := users.Find(ctx, jsondb.Map{
+    jsondb.OpSort: jsondb.Map{"age": false},
+    jsondb.OpSkip: 0, jsondb.OpLimit: 10,
+}, nil)
+
+groups, err := users.Aggregate(ctx, []jsondb.Map{
+    {"$group": jsondb.Map{"_id": "$team", "count": jsondb.Map{"$sum": 1}}},
+})
+
+err = db.Transaction(ctx, func(tx *jsondb.Tx) error {
+    return tx.Collection("audit").Insert(ctx, jsondb.Map{"event": "updated"})
+})
+```
+
+以下示例除特别说明外都假设已创建 `ctx`、`db` 和 `users`，并省略部分错误处理。`Insert` 支持多个文档，`Update` 和 `Delete` 返回匹配文档数，默认处理全部匹配项。`_id` 必须是非空字符串，缺省时自动生成；生成的 ID 不会写回传入的 map。输入和返回值都经过 JSON 深拷贝，数字以 `float64` 表示。集合在第一次成功插入时创建。空过滤器匹配所有文档，`Limit: 0` 表示无限制；排序字段相同时以 `_id` 升序排序。
+
+## 数据库和集合
+
+### 打开、配置和关闭
+
+```go
+ctx := context.Background()
+db, err := jsondb.Open("data.jdb", jsondb.WithCompactionThreshold(0.5))
+if err != nil {
+    return err
+}
+defer db.Close()
+
+users := db.Collection("users")
+```
+
+`WithCompactionThreshold` 可省略，默认值为 `0.5`，有效范围为 `(0, 1)`。`Collection` 获取集合句柄，首次成功插入时才创建集合；`Close` 关闭数据库文件。关闭错误可通过显式调用 `err := db.Close()` 检查。
+
+### 插入文档
+
+```go
+err := users.Insert(ctx,
+    jsondb.Map{"_id": "alice", "name": "Alice", "age": 20},
+    jsondb.Map{"_id": "bob", "name": "Bob", "age": 25},
+)
+if err != nil {
+    return err
+}
+```
+
+`Insert` 接受一个或多个文档，同一批次原子提交。`_id` 必须是非空字符串，缺省时自动生成，不会写回传入的 map；主键冲突会使整个批次失败。
+
+### 查询文档
+
+```go
+rows, err := users.Find(ctx, jsondb.Map{"age": jsondb.Map{jsondb.OpGte: 18}}, nil)
+if err != nil {
+    return err
+}
+for _, row := range rows {
+    fmt.Println(row)
+}
+```
+
+第三个参数控制字段投影；传入 `nil` 返回全部字段。结果为 JSON 深拷贝，修改结果不会修改数据库。
+
+### 更新文档
+
+```go
+count, err := users.Update(ctx, jsondb.Map{"_id": "alice"}, jsondb.Map{
+    "age": jsondb.Map{jsondb.OpInc: 1},
+    "active": true,
+})
+if err != nil {
+    return err
+}
+fmt.Println("updated:", count)
+```
+
+`Update` 对所有匹配文档执行更新，返回匹配数量；批量更新原子提交。
+
+### 删除文档
+
+```go
+count, err := users.Delete(ctx, jsondb.Map{"active": false})
+if err != nil {
+    return err
+}
+fmt.Println("deleted:", count)
+```
+
+`Delete` 删除所有匹配文档并返回数量；空过滤器会匹配集合内所有文档，批量删除原子提交。
+
+### 手动压实
+
+```go
+if err := db.Compact(); err != nil {
+    return err
+}
+```
+
+`Compact` 将当前状态写入新文件并替换旧日志；压实期间会阻塞数据库操作。
+
+## 查询操作符
+
+以下示例使用 `jsondb.Map`（下表简写为 `Map`），适用于 `Find`、`Update`、`Delete` 的过滤参数以及聚合管道的 `$match`。同一个过滤对象内的条件同时生效；字段可以直接赋值表示相等，例如 `Map{"status": "active"}`。
+
+| 操作符 | 含义 | 简单示例 |
+| --- | --- | --- |
+| `$eq` | 字段存在且等于指定值 | `Map{"age": Map{"$eq": 18}}` |
+| `$ne` | 字段不存在或不等于指定值 | `Map{"status": Map{"$ne": "disabled"}}` |
+| `$gt` | 字段大于指定值 | `Map{"age": Map{"$gt": 18}}` |
+| `$gte` | 字段大于或等于指定值 | `Map{"age": Map{"$gte": 18}}` |
+| `$lt` | 字段小于指定值 | `Map{"age": Map{"$lt": 65}}` |
+| `$lte` | 字段小于或等于指定值 | `Map{"age": Map{"$lte": 65}}` |
+| `$in` | 字段存在且等于数组中的任一完整值 | `Map{"status": Map{"$in": []any{"active", "pending"}}}` |
+| `$nin` | 字段不存在，或不等于数组中的任何完整值 | `Map{"status": Map{"$nin": []any{"disabled", "pending"}}}` |
+| `$and` | 数组中的条件全部满足 | `Map{"$and": []Map{{"age": Map{"$gte": 18}}, {"active": true}}}` |
+| `$or` | 数组中的至少一个条件满足 | `Map{"$or": []Map{{"role": "admin"}, {"active": true}}}` |
+| `$nor` | 数组中的条件均不满足 | `Map{"$nor": []Map{{"role": "admin"}, {"active": true}}}` |
+| `$not` | 字段条件不满足 | `Map{"age": Map{"$not": Map{"$gte": 18}}}` |
+| `$regex` | 字符串匹配 Go 正则表达式 | `Map{"name": Map{"$regex": "^A"}}` |
+| `$type` | 字段的 JSON 类型匹配 | `Map{"name": Map{"$type": "string"}}` |
+| `$size` | 数组长度等于指定值或满足比较条件 | `Map{"tags": Map{"$size": Map{"$gt": 2}}}` |
+| `$include` | 数组至少有一个元素等于指定值或满足字段条件 | `Map{"tags": Map{"$include": Map{"$regex": "^go"}}}` |
+
+`$and`、`$or` 和 `$nor` 需要非空条件数组；同一字段可组合多个比较条件，例如 `Map{"age": Map{"$gte": 18, "$lt": 65}}`。大小比较只支持同类型的数字或字符串，其他类型不匹配。`$in` 和 `$nin` 按完整值比较，不会遍历文档中的数组。`$type` 支持 `string`、`number`（或 `double`）、`bool`（或 `boolean`）、`object`、`array` 和 `null`。字段名仅匹配顶层字段，不解析点号路径。`OpExists` 常量已预留，但当前尚未实现 `$exists` 查询。
+
+`$size` 接受非负整数（如 `Map{"$size": 2}`），也接受 `$eq`、`$ne`、`$gt`、`$gte`、`$lt`、`$lte` 组合条件。`$include` 可直接指定元素（如 `Map{"$include": "go"}`），也可指定元素条件。字段不存在或不是数组时均不匹配。
+
+`Find` 的同一个 `Map` 可包含 `$sort`、`$skip` 和 `$limit`；这些选项只适用于 `Find`。`$sort` 接受字段到方向的对象：`true` 或 `1` 为升序，`false` 或 `-1` 为降序；多个字段按字段名字典序确定优先级。`$skip` 和 `$limit` 为非负整数，`$limit: 0` 表示不限制。例如：
+
+```go
+rows, err := users.Find(ctx, jsondb.Map{
+    "age": jsondb.Map{jsondb.OpGte: 18},
+    jsondb.OpSort: jsondb.Map{"age": false},
+    jsondb.OpSkip: 5, jsondb.OpLimit: 10,
+}, map[string]bool{"name": true, "age": true})
+```
+
+### 字段投影
+
+`Find` 的第三个参数是 `map[string]bool`：传入 `nil` 或空 map 返回全部字段。有任意 `true` 时，仅返回标为 `true` 的字段；全部为 `false` 时返回其他所有字段。混用时，未指定字段也被隐藏，`false` 字段明确隐藏；`_id` 与其他字段遵循相同规则。不存在的字段会被忽略。投影在筛选、排序和分页之后执行。
+
+```go
+// 只返回 name 和 age（不自动包含 _id）
+rows, err := users.Find(ctx, nil, map[string]bool{"name": true, "age": true})
+// 返回除 password 外的所有字段
+rows, err = users.Find(ctx, nil, map[string]bool{"password": false})
+```
+
+### 自定义查询操作符
+
+可以为单个数据库实例注册字段查询操作符：
+
+```go
+err := db.RegisterOperator("$startsWith", func(value any, exists bool, operand any) (bool, error) {
+    prefix, ok := operand.(string)
+    if !ok { return false, fmt.Errorf("$startsWith requires a string") }
+    text, ok := value.(string)
+    return exists && ok && strings.HasPrefix(text, prefix), nil
+})
+rows, err := users.Find(ctx, jsondb.Map{"name": jsondb.Map{"$startsWith": "Al"}}, nil)
+```
+
+示例需要导入 `fmt` 和 `strings`。名称必须以 `$` 开头且不能是已注册或保留的内置操作符；注册只在当前 `DB` 实例有效，重开后需重新注册。操作符用于字段条件，也支持 `$not`、`$include` 和聚合 `$match`。`exists` 区分字段缺失和字段值为 `null`；值和参数是 JSON 副本，数字为 `float64`。回调错误会使查询或写操作失败；空结果不会调用回调，因此回调只在实际处理文档时验证参数。回调可能并发执行，须自行保证线程安全；事务持有数据库锁，不要在回调中调用同一数据库的读写操作。
+
+## 更新操作符
+
+更新对象按字段指定，普通值直接赋值，例如 `Map{"active": true}`。以下示例为 `Update` 的第三个参数：
+
+| 操作符 | 含义 | 简单示例 |
+| --- | --- | --- |
+| `$set` | 显式设置字段值 | `Map{"active": Map{"$set": true}}` |
+| `$unset` | 删除字段，操作符的值被忽略 | `Map{"obsolete": Map{"$unset": true}}` |
+| `$inc` | 给数值字段增加指定数值；字段不存在时从零开始 | `Map{"age": Map{"$inc": 1}}` |
+| `$dcr` | 给数值字段减去指定数值；字段不存在时从零开始 | `Map{"age": Map{"$dcr": 1}}` |
+
+可组合不同字段的操作，例如：
+
+```go
+n, err := users.Update(ctx, jsondb.Map{"_id": "alice"}, jsondb.Map{
+    "age":    jsondb.Map{"$inc": 1},
+    "active": true,
+})
+```
+
+`$inc` 和 `$dcr` 的参数和已有字段必须是数值；`_id` 不能修改。每个字段最多使用一个操作符。如果要设置的对象本身包含以 `$` 开头的键，使用 `$set` 显式包裹，例如 `Map{"data": Map{"$set": Map{"$inc": 1}}}`。不支持的操作符返回错误。
+
+## 聚合
+
+`Aggregate` 接受按顺序执行的管道，语法参考 [MongoDB 聚合管道](https://www.mongodb.com/docs/manual/reference/operator/aggregation/group/)。例如先筛选成年用户，再按团队统计，并按人数降序排列：
+
+```go
+groups, err := users.Aggregate(ctx, []jsondb.Map{
+    {"$match": jsondb.Map{"age": jsondb.Map{"$gte": 18}}},
+    {"$group": jsondb.Map{
+        "_id":     "$team",
+        "count":   jsondb.Map{"$sum": 1},
+        "total":   jsondb.Map{"$sum": "$age"},
+        "average": jsondb.Map{"$avg": "$age"},
+        "min":     jsondb.Map{"$min": "$age"},
+        "max":     jsondb.Map{"$max": "$age"},
+    }},
+    {"$sort": jsondb.Map{"count": -1}},
+    {"$skip": 0},
+    {"$limit": 10},
+})
+```
+
+| 管道阶段 | 用途 |
+| --- | --- |
+| `$match` | 使用查询过滤条件筛选当前结果。 |
+| `$group` | 按 `_id` 分组，并计算各输出字段。`_id` 为 `"$字段名"` 或 `nil`（全部归一组）。 |
+| `$sort` | 按一个字段排序，`1` 升序、`-1` 降序。 |
+| `$skip` | 跳过指定数量的结果，允许 0。 |
+| `$limit` | 最多返回指定数量的结果，必须大于 0。 |
+
+`$group` 支持 `$sum`、`$avg`、`$min`、`$max` 和 `$count` 累加器。`$sum: 1` 或 `$count: {}` 统计组内文档数；其他累加器接受 `"$字段名"` 或数值常量。`$sum` 和 `$avg` 跳过缺失或 `null` 的值；当前实现的所有数值累加器遇到非数值会返回错误。没有有效值时 `$sum` 为 0，`$avg`、`$min`、`$max` 为 `null`。没有匹配文档时返回空列表。
+
+此实现仅支持上述阶段、顶层字段引用和单字段排序；不支持其他 MongoDB 表达式或阶段，遇到不支持的操作符会返回错误。空管道返回集合中的全部文档。
+
+## 事务
+
+### 回调事务
+
+```go
+err := db.Transaction(ctx, func(tx *jsondb.Tx) error {
+    if err := tx.Collection("users").Insert(ctx, jsondb.Map{"_id": "carol"}); err != nil {
+        return err
+    }
+    return tx.Collection("audit").Insert(ctx, jsondb.Map{"event": "created carol"})
+})
+if err != nil {
+    return err
+}
+```
+
+`Transaction` 将跨集合操作作为一次提交；回调返回错误时回滚。`tx.Collection` 返回事务内集合句柄。
+
+### 显式提交或回滚
+
+
+
+```go
+tx, err := db.Begin(ctx)
+if err != nil { return err }
+defer tx.Rollback() // 提交成功后会返回事务已结束的错误，此处忽略
+if err := tx.Collection("audit").Insert(ctx, jsondb.Map{"event": "updated"}); err != nil {
+    return err
+}
+if err := tx.Collection("users").Insert(ctx, jsondb.Map{"_id": "bob"}); err != nil {
+    return err
+}
+return tx.Commit()
+```
+
+`Begin` 持有数据库独占锁，直到调用 `Commit` 或 `Rollback`，即使 context 已取消也必须结束事务；因此推荐在 `Begin` 成功后立即 `defer tx.Rollback()`。提交前 context 取消会回滚并释放锁；提交或回滚后再次结束事务会返回错误。事务期间只使用 `tx.Collection`，同一 `DB` 的其他操作会等待事务结束。不要并发使用同一个事务对象。`Transaction` 回调由库负责提交或回滚，不能在回调中手动调用 `Commit` 或 `Rollback`；回调返回错误或提交前 context 取消会回滚，事务对象不能在回调外使用。批量操作失败不会部分生效。
+
+每次提交将完整数据库状态作为一条带版本、长度和校验和的记录追加并同步，然后发布内存状态；因此写入开销随数据库大小增长。重开时顺序验证记录，末尾不完整记录会被截断，完整记录校验失败会返回错误。新提交会使之前的完整状态记录失效；失效记录字节占比达到阈值（默认 0.5）时自动压实，也可调用 `Compact`。压实会阻塞写入，使用同目录临时文件、同步及原子替换，并同步目录。自动压实失败不会撤销已经成功的提交；替换后的同步失败会使数据库停止接受写入。日志写入或同步失败后同样必须关闭并重开；失败的提交在重开后可能存在或不存在。
+
+不支持二级索引、唯一索引或多进程并发访问。异常断电后的持久性依赖操作系统和文件系统正确实现同步与原子替换。

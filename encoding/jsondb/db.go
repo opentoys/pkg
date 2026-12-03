@@ -1,0 +1,366 @@
+// Package jsondb implements a single-file JSON document database.
+package jsondb
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/binary"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"hash/crc32"
+	"io"
+	"os"
+	"path/filepath"
+	"sync"
+)
+
+type Map = map[string]any
+type state map[string]map[string]Map
+type Option func(*DB)
+
+// WithCompactionThreshold support (0,1), default0.5
+func WithCompactionThreshold(v float64) Option { return func(db *DB) { db.threshold = v } }
+
+type DB struct {
+	mu             sync.RWMutex
+	operatorMu     sync.RWMutex
+	operators      map[string]Operator
+	file           *os.File
+	path           string
+	data           state
+	threshold      float64
+	total, live    int64
+	failed, closed bool
+}
+type Tx struct {
+	db      *DB
+	data    state
+	ctx     context.Context
+	active  bool
+	managed bool
+}
+type Collection struct {
+	db   *DB
+	tx   *Tx
+	name string
+}
+
+const headerSize = 20
+
+var magic = [4]byte{'J', 'D', 'B', 1}
+
+func Open(path string, opts ...Option) (*DB, error) {
+	db := &DB{path: path, data: state{}, threshold: 0.5}
+	for _, opt := range opts {
+		opt(db)
+	}
+	if db.threshold <= 0 || db.threshold >= 1 {
+		return nil, errors.New("jsondb: threshold must be in (0, 1)")
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		return nil, err
+	}
+	db.file = f
+	if err = db.replay(); err != nil {
+		f.Close()
+		return nil, err
+	}
+	return db, nil
+}
+
+func (db *DB) replay() error {
+	info, err := db.file.Stat()
+	if err != nil {
+		return err
+	}
+	size := info.Size()
+	var off int64
+	for off < size {
+		var h [headerSize]byte
+		n, err := db.file.ReadAt(h[:], off)
+		if err != nil && err != io.EOF {
+			return err
+		}
+		if n < headerSize {
+			return db.truncate(off)
+		}
+		if string(h[:4]) != string(magic[:]) || crc32.ChecksumIEEE(h[:16]) != binary.BigEndian.Uint32(h[16:]) {
+			return fmt.Errorf("jsondb: corrupt header at %d", off)
+		}
+		length := binary.BigEndian.Uint64(h[4:12])
+		if length > uint64(size-off-headerSize) {
+			return db.truncate(off)
+		}
+		payload := make([]byte, int(length))
+		if _, err = db.file.ReadAt(payload, off+headerSize); err != nil {
+			return err
+		}
+		if crc32.ChecksumIEEE(payload) != binary.BigEndian.Uint32(h[12:16]) {
+			return fmt.Errorf("jsondb: corrupt record at %d", off)
+		}
+		var next state
+		if err = json.Unmarshal(payload, &next); err != nil || next == nil {
+			return fmt.Errorf("jsondb: invalid record at %d", off)
+		}
+		if err = validateState(next); err != nil {
+			return err
+		}
+		db.data = next
+		db.live = int64(headerSize) + int64(length)
+		off += db.live
+	}
+	db.total = off
+	_, err = db.file.Seek(0, io.SeekEnd)
+	return err
+}
+
+func validateState(s state) error {
+	for name, docs := range s {
+		if name == "" || docs == nil {
+			return errors.New("jsondb: invalid collection")
+		}
+		for id, d := range docs {
+			if id == "" || d == nil || d["_id"] != id {
+				return errors.New("jsondb: invalid document")
+			}
+		}
+	}
+	return nil
+}
+
+func (db *DB) truncate(off int64) error {
+	if err := db.file.Truncate(off); err != nil {
+		return err
+	}
+	if err := db.file.Sync(); err != nil {
+		return err
+	}
+	db.total = off
+	_, err := db.file.Seek(off, io.SeekStart)
+	return err
+}
+
+func record(s state) ([]byte, error) {
+	p, err := json.Marshal(s)
+	if err != nil {
+		return nil, err
+	}
+	b := make([]byte, headerSize+len(p))
+	copy(b, magic[:])
+	binary.BigEndian.PutUint64(b[4:12], uint64(len(p)))
+	binary.BigEndian.PutUint32(b[12:16], crc32.ChecksumIEEE(p))
+	binary.BigEndian.PutUint32(b[16:20], crc32.ChecksumIEEE(b[:16]))
+	copy(b[headerSize:], p)
+	return b, nil
+}
+
+func (db *DB) commit(s state) error {
+	b, err := record(s)
+	if err != nil {
+		return err
+	}
+	n, err := db.file.Write(b)
+	if err == nil && n != len(b) {
+		err = io.ErrShortWrite
+	}
+	if err == nil {
+		err = db.file.Sync()
+	}
+	if err != nil {
+		db.failed = true
+		return err
+	}
+	db.data = s
+	db.total += int64(len(b))
+	db.live = int64(len(b))
+	if float64(db.total-db.live)/float64(db.total) >= db.threshold {
+		_ = db.compact()
+	}
+	return nil
+}
+
+func (db *DB) check() error {
+	if db.closed {
+		return errors.New("jsondb: closed")
+	}
+	if db.failed {
+		return errors.New("jsondb: write failed; reopen database")
+	}
+	return nil
+}
+
+func (db *DB) Collection(name string) *Collection { return &Collection{db: db, name: name} }
+
+func (tx *Tx) Collection(name string) *Collection { return &Collection{tx: tx, name: name} }
+
+// Begin starts an exclusive transaction. The caller must commit or roll it back.
+func (db *DB) Begin(ctx context.Context) (*Tx, error) {
+	if ctx == nil {
+		return nil, errors.New("jsondb: nil context")
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	db.mu.Lock()
+	if err := db.check(); err != nil {
+		db.mu.Unlock()
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		db.mu.Unlock()
+		return nil, err
+	}
+	s, err := cloneState(db.data)
+	if err != nil {
+		db.mu.Unlock()
+		return nil, err
+	}
+	return &Tx{db: db, data: s, ctx: ctx, active: true}, nil
+}
+
+// Commit persists all transaction changes and releases the database lock.
+func (tx *Tx) Commit() error {
+	if tx == nil || !tx.active {
+		return errors.New("jsondb: transaction closed")
+	}
+	if tx.managed {
+		return errors.New("jsondb: transaction is managed by callback")
+	}
+	defer tx.finish()
+	if err := tx.ctx.Err(); err != nil {
+		return err
+	}
+	return tx.db.commit(tx.data)
+}
+
+// Rollback discards transaction changes and releases the database lock.
+func (tx *Tx) Rollback() error {
+	if tx == nil || !tx.active {
+		return errors.New("jsondb: transaction closed")
+	}
+	if tx.managed {
+		return errors.New("jsondb: transaction is managed by callback")
+	}
+	tx.finish()
+	return nil
+}
+
+func (tx *Tx) finish() {
+	tx.active = false
+	tx.data = nil
+	tx.db.mu.Unlock()
+}
+
+func (db *DB) Transaction(ctx context.Context, fn func(*Tx) error) error {
+	if fn == nil {
+		return errors.New("jsondb: nil callback")
+	}
+	tx, err := db.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	tx.managed = true
+	defer func() {
+		tx.managed = false
+		if tx.active {
+			_ = tx.Rollback()
+		}
+	}()
+	if err = fn(tx); err != nil {
+		return err
+	}
+	tx.managed = false
+	return tx.Commit()
+}
+
+func cloneState(s state) (state, error) {
+	b, err := json.Marshal(s)
+	if err != nil {
+		return nil, err
+	}
+	var out state
+	err = json.Unmarshal(b, &out)
+	return out, err
+}
+
+func (db *DB) Close() error {
+	db.mu.Lock()
+	defer db.mu.Unlock()
+	if db.closed {
+		return nil
+	}
+	db.closed = true
+	return db.file.Close()
+}
+
+func (db *DB) Compact() error {
+	db.mu.Lock()
+	defer db.mu.Unlock()
+	if err := db.check(); err != nil {
+		return err
+	}
+	return db.compact()
+}
+
+func (db *DB) compact() error {
+	b, err := record(db.data)
+	if err != nil {
+		return err
+	}
+	dir := filepath.Dir(db.path)
+	f, err := os.CreateTemp(dir, ".jsondb-*")
+	if err != nil {
+		return err
+	}
+	name := f.Name()
+	defer os.Remove(name)
+	if err = f.Chmod(0600); err == nil {
+		var n int
+		n, err = f.Write(b)
+		if err == nil && n != len(b) {
+			err = io.ErrShortWrite
+		}
+	}
+	if err == nil {
+		err = f.Sync()
+	}
+	if err != nil {
+		f.Close()
+		return err
+	}
+	if err = os.Rename(name, db.path); err != nil {
+		f.Close()
+		return err
+	}
+	old := db.file
+	db.file = f
+	db.total = int64(len(b))
+	db.live = db.total
+	if err = old.Close(); err != nil {
+		db.failed = true
+		return err
+	}
+	d, err := os.Open(dir)
+	if err == nil {
+		err = d.Sync()
+		closeErr := d.Close()
+		if err == nil {
+			err = closeErr
+		}
+	}
+	if err != nil {
+		db.failed = true
+	}
+	return err
+}
+
+func newID() (string, error) {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(b[:]), nil
+}
