@@ -47,6 +47,23 @@ users := db.Collection("users")
 
 `WithCompactionThreshold` 可省略，默认值为 `0.5`，有效范围为 `(0, 1)`。自动压实只在文件大于 32 MiB 且估算的失效记录比例达到阈值时触发。`Collection` 获取集合句柄，首次成功插入时才创建集合；`Close` 关闭数据库文件。关闭错误可通过显式调用 `err := db.Close()` 检查。
 
+### 自定义存储编码器
+
+默认使用 JSON。可以实现 `Codec` 接口，并在打开数据库时注册和选用：
+
+```go
+type Codec interface {
+    Marshal(any) ([]byte, error)
+    Unmarshal([]byte, any) error
+}
+
+db, err := jsondb.Open("data.jdb", jsondb.WithCodec("my-codec-v1", codec))
+```
+
+名称会写入每条记录，重开时必须通过 `WithCodec` 或 `WithCodecDecoder` 注册相同名称的解码器；未注册时打开失败，不会将该记录当成损坏尾部截断。`WithCodecDecoder` 只注册读取能力，不改变新写入的编码方式，可用于切换编码器时读取旧记录。压实快照使用当前选中的编码器；未选择编码器时使用 JSON。名称 `json` 保留，重复名称无效。
+
+编码器需要正确往返库传入的记录结构，并保留文档的 JSON 数据模型：对象为 `map[string]any`、数组为 `[]any`、数字为 `float64`，其他值为字符串、布尔值或 `nil`。解码返回其他文档值类型会使打开失败。使用 gob 时，接口值中的 `map[string]any` 和 `[]any` 等具体类型需要事先注册。自定义编码器的压实比例仍按 JSON 快照大小估算，因此只是近似值。
+
 ### 插入文档
 
 ```go

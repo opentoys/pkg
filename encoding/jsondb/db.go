@@ -34,6 +34,9 @@ type DB struct {
 	data           state
 	indexDefs      map[string][]Index
 	indexData      map[string]*collectionIndexes
+	codecs         map[string]Codec
+	codecName      string
+	codecErr       error
 	threshold      float64
 	total, live    int64
 	failed, closed bool
@@ -68,6 +71,9 @@ func Open(path string, opts ...Option) (*DB, error) {
 	db := &DB{path: path, data: state{}, threshold: 0.5}
 	for _, opt := range opts {
 		opt(db)
+	}
+	if db.codecErr != nil {
+		return nil, db.codecErr
 	}
 	if db.threshold <= 0 || db.threshold >= 1 {
 		return nil, errors.New("jsondb: threshold must be in (0, 1)")
@@ -105,7 +111,7 @@ func (db *DB) replay() error {
 		if n < headerSize {
 			return db.truncate(off)
 		}
-		if (string(h[:4]) != string(magic[:]) && string(h[:4]) != string(magicV2[:]) && string(h[:4]) != string(magicV3[:])) || crc32.ChecksumIEEE(h[:16]) != binary.BigEndian.Uint32(h[16:]) {
+		if (string(h[:4]) != string(magic[:]) && string(h[:4]) != string(magicV2[:]) && string(h[:4]) != string(magicV3[:]) && string(h[:4]) != string(magicV4[:])) || crc32.ChecksumIEEE(h[:16]) != binary.BigEndian.Uint32(h[16:]) {
 			return fmt.Errorf("jsondb: corrupt header at %d", off)
 		}
 		length := binary.BigEndian.Uint64(h[4:12])
@@ -119,18 +125,43 @@ func (db *DB) replay() error {
 		if crc32.ChecksumIEEE(payload) != binary.BigEndian.Uint32(h[12:16]) {
 			return fmt.Errorf("jsondb: corrupt record at %d", off)
 		}
+		if string(h[:4]) == string(magicV4[:]) {
+			record, err := db.decodeRecord(payload)
+			if err != nil {
+				return fmt.Errorf("jsondb: invalid codec record at %d: %w", off, err)
+			}
+			if record.Snapshot != nil {
+				if record.Snapshot.Data == nil {
+					return errors.New("jsondb: invalid codec snapshot")
+				}
+				if err = validateState(record.Snapshot.Data); err != nil {
+					return err
+				}
+				if err = validateIndexes(record.Snapshot.Indexes); err != nil {
+					return err
+				}
+				for _, docs := range record.Snapshot.Data {
+					for _, doc := range docs {
+						if !validCodecValue(doc) {
+							return errors.New("jsondb: codec returned invalid document values")
+						}
+					}
+				}
+				db.data, db.indexDefs = record.Snapshot.Data, record.Snapshot.Indexes
+			} else {
+				if err = db.replayBatch(*record.Batch); err != nil {
+					return err
+				}
+			}
+			off += int64(headerSize) + int64(length)
+			continue
+		}
 		if string(h[:4]) == string(magicV3[:]) {
 			var batch aofBatch
 			if err = json.Unmarshal(payload, &batch); err != nil {
 				return fmt.Errorf("jsondb: invalid AOF record at %d: %w", off, err)
 			}
-			if batch.IndexesChanged {
-				if err = validateIndexes(batch.Indexes); err != nil {
-					return err
-				}
-				db.indexDefs = batch.Indexes
-			}
-			if err = applyBatch(db.data, batch); err != nil {
+			if err = db.replayBatch(batch); err != nil {
 				return fmt.Errorf("jsondb: invalid AOF record at %d: %w", off, err)
 			}
 			off += int64(headerSize) + int64(length)
@@ -165,6 +196,21 @@ func (db *DB) replay() error {
 	}
 	_, err = db.file.Seek(0, io.SeekEnd)
 	return err
+}
+
+func (db *DB) replayBatch(batch aofBatch) error {
+	if batch.IndexesChanged {
+		if err := validateIndexes(batch.Indexes); err != nil {
+			return err
+		}
+		db.indexDefs = batch.Indexes
+	}
+	for _, op := range batch.Operations {
+		if op.Insert != nil && !validCodecValue(op.Insert) || op.Set != nil && !validCodecValue(op.Set) {
+			return errors.New("jsondb: codec returned invalid document values")
+		}
+	}
+	return applyBatch(db.data, batch)
 }
 
 func validateState(s state) error {
@@ -244,7 +290,12 @@ func (db *DB) commitIndexes(s state, defs map[string][]Index) error {
 		return err
 	}
 	batch := changes(db.data, s, db.indexDefs, defs)
-	b, err := aofRecord(batch)
+	var b []byte
+	if db.codecName == "" {
+		b, err = aofRecord(batch)
+	} else {
+		b, err = db.customRecord(codecRecord{Batch: &batch})
+	}
 	if err != nil {
 		return err
 	}
@@ -398,7 +449,13 @@ func (db *DB) Compact() error {
 }
 
 func (db *DB) compact() error {
-	b, err := makeRecord(db.data, db.indexDefs)
+	var b []byte
+	var err error
+	if db.codecName == "" {
+		b, err = makeRecord(db.data, db.indexDefs)
+	} else {
+		b, err = db.customRecord(codecRecord{Snapshot: &snapshot{Data: db.data, Indexes: db.indexDefs}})
+	}
 	if err != nil {
 		return err
 	}
