@@ -11,7 +11,7 @@ type Operator func(value any, exists bool, operand any) (bool, error)
 
 // RegisterOperator registers a custom field predicate on this database.
 func (db *DB) RegisterOperator(name string, fn Operator) error {
-	if len(name) < 2 || !strings.HasPrefix(name, "$") || fn == nil {
+	if len(name) < 2 || !strings.HasPrefix(name, Op) || fn == nil {
 		return errors.New("jsondb: invalid custom operator")
 	}
 	switch name {

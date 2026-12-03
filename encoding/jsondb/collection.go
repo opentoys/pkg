@@ -92,13 +92,13 @@ func (c *Collection) Insert(ctx context.Context, docs ...Map) error {
 			if !ok || d == nil {
 				return errors.New("jsondb: invalid document")
 			}
-			id, exists := d["_id"]
+			id, exists := d[Id]
 			if !exists {
 				id, e = newID()
 				if e != nil {
 					return e
 				}
-				d["_id"] = id
+				d[Id] = id
 			}
 			key, ok := id.(string)
 			if !ok || key == "" {
@@ -120,7 +120,11 @@ func (c *Collection) Find(ctx context.Context, filter Map, projection map[string
 	}
 	var result []Map
 	err = c.read(ctx, func(s state) error {
-		docs, e := filtered(s, c.name, query, o, c.operatorSnapshot())
+		indexes, e := c.indexesForState(s)
+		if e != nil {
+			return e
+		}
+		docs, e := filtered(s, c.name, query, o, c.operatorSnapshot(), indexes)
 		if e != nil {
 			return e
 		}
@@ -165,20 +169,20 @@ func (c *Collection) Update(ctx context.Context, filter, update Map) (int, error
 			return errors.New("jsondb: invalid update")
 		}
 		for field, value := range u {
-			if field == "_id" || field == "" || strings.HasPrefix(field, "$") {
+			if field == Id || field == "" || strings.HasPrefix(field, Op) {
 				return errors.New("jsondb: invalid update field")
 			}
 			if ops, ok := value.(map[string]any); ok {
 				for op, arg := range ops {
-					if !strings.HasPrefix(op, "$") {
+					if !strings.HasPrefix(op, Op) {
 						continue
 					}
 					if len(ops) != 1 {
 						return errors.New("jsondb: update field requires one operator")
 					}
 					switch op {
-					case "$set", "$unset":
-					case "$inc", "$dcr":
+					case OpSet, OpUnset:
+					case OpInc, OpDcr:
 						if _, ok := arg.(float64); !ok {
 							return errors.New("jsondb: $inc requires numbers")
 						}
@@ -188,24 +192,28 @@ func (c *Collection) Update(ctx context.Context, filter, update Map) (int, error
 				}
 			}
 		}
-		docs, e := filtered(s, c.name, filter, findOptions{}, c.operatorSnapshot())
+		indexes, e := c.indexesForState(s)
+		if e != nil {
+			return e
+		}
+		docs, e := filtered(s, c.name, filter, findOptions{}, c.operatorSnapshot(), indexes)
 		if e != nil {
 			return e
 		}
 		for _, d := range docs {
 			for k, x := range u {
 				if ops, ok := x.(map[string]any); ok {
-					if _, ok := ops["$unset"]; ok {
+					if _, ok := ops[OpUnset]; ok {
 						delete(d, k)
 						continue
 					}
-					if v, ok := ops["$set"]; ok {
+					if v, ok := ops[OpSet]; ok {
 						d[k] = v
 						continue
 					}
-					v, inc := ops["$inc"]
+					v, inc := ops[OpInc]
 					if !inc {
-						v, inc = ops["$dcr"]
+						v, inc = ops[OpDcr]
 						if inc {
 							v = -v.(float64)
 						}
@@ -238,12 +246,16 @@ func (c *Collection) Update(ctx context.Context, filter, update Map) (int, error
 func (c *Collection) Delete(ctx context.Context, filter Map) (int, error) {
 	count := 0
 	err := c.write(ctx, func(s state) error {
-		docs, e := filtered(s, c.name, filter, findOptions{}, c.operatorSnapshot())
+		indexes, e := c.indexesForState(s)
+		if e != nil {
+			return e
+		}
+		docs, e := filtered(s, c.name, filter, findOptions{}, c.operatorSnapshot(), indexes)
 		if e != nil {
 			return e
 		}
 		for _, d := range docs {
-			delete(s[c.name], d["_id"].(string))
+			delete(s[c.name], d[Id].(string))
 			count++
 		}
 		return nil

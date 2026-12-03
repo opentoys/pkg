@@ -1,6 +1,11 @@
 package jsondb
 
 const (
+	Op = "$"
+	Id = "_id"
+)
+
+const (
 	OpEq     = "$eq"     // sql: =
 	OpNe     = "$ne"     // sql: !=
 	OpGt     = "$gt"     // sql: >
@@ -33,8 +38,9 @@ const (
 	OpMatch = "$match"
 	OpGroup = "$group"
 
-	OpMax = "$max"
-	OpMin = "$min"
-	OpAvg = "$avg"
-	OpSum = "$sum"
+	OpMax   = "$max"
+	OpMin   = "$min"
+	OpAvg   = "$avg"
+	OpSum   = "$sum"
+	OpCount = "$count"
 )

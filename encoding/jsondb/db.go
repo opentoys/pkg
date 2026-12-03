@@ -30,10 +30,13 @@ type DB struct {
 	file           *os.File
 	path           string
 	data           state
+	indexDefs      map[string][]Index
+	indexData      map[string]*collectionIndexes
 	threshold      float64
 	total, live    int64
 	failed, closed bool
 }
+
 type Tx struct {
 	db      *DB
 	data    state
@@ -41,6 +44,7 @@ type Tx struct {
 	active  bool
 	managed bool
 }
+
 type Collection struct {
 	db   *DB
 	tx   *Tx
@@ -50,6 +54,12 @@ type Collection struct {
 const headerSize = 20
 
 var magic = [4]byte{'J', 'D', 'B', 1}
+var magicV2 = [4]byte{'J', 'D', 'B', 2}
+
+type snapshot struct {
+	Data    state              `json:"data"`
+	Indexes map[string][]Index `json:"indexes"`
+}
 
 func Open(path string, opts ...Option) (*DB, error) {
 	db := &DB{path: path, data: state{}, threshold: 0.5}
@@ -65,6 +75,11 @@ func Open(path string, opts ...Option) (*DB, error) {
 	}
 	db.file = f
 	if err = db.replay(); err != nil {
+		f.Close()
+		return nil, err
+	}
+	db.indexData, err = buildIndexes(db.data, db.indexDefs)
+	if err != nil {
 		f.Close()
 		return nil, err
 	}
@@ -87,7 +102,7 @@ func (db *DB) replay() error {
 		if n < headerSize {
 			return db.truncate(off)
 		}
-		if string(h[:4]) != string(magic[:]) || crc32.ChecksumIEEE(h[:16]) != binary.BigEndian.Uint32(h[16:]) {
+		if (string(h[:4]) != string(magic[:]) && string(h[:4]) != string(magicV2[:])) || crc32.ChecksumIEEE(h[:16]) != binary.BigEndian.Uint32(h[16:]) {
 			return fmt.Errorf("jsondb: corrupt header at %d", off)
 		}
 		length := binary.BigEndian.Uint64(h[4:12])
@@ -102,13 +117,25 @@ func (db *DB) replay() error {
 			return fmt.Errorf("jsondb: corrupt record at %d", off)
 		}
 		var next state
-		if err = json.Unmarshal(payload, &next); err != nil || next == nil {
+		var defs map[string][]Index
+		if string(h[:4]) == string(magicV2[:]) {
+			var snap snapshot
+			err = json.Unmarshal(payload, &snap)
+			next, defs = snap.Data, snap.Indexes
+			if err == nil {
+				err = validateIndexes(defs)
+			}
+		} else {
+			err = json.Unmarshal(payload, &next)
+		}
+		if err != nil || next == nil {
 			return fmt.Errorf("jsondb: invalid record at %d", off)
 		}
 		if err = validateState(next); err != nil {
 			return err
 		}
 		db.data = next
+		db.indexDefs = defs
 		db.live = int64(headerSize) + int64(length)
 		off += db.live
 	}
@@ -123,7 +150,7 @@ func validateState(s state) error {
 			return errors.New("jsondb: invalid collection")
 		}
 		for id, d := range docs {
-			if id == "" || d == nil || d["_id"] != id {
+			if id == "" || d == nil || d[Id] != id {
 				return errors.New("jsondb: invalid document")
 			}
 		}
@@ -144,12 +171,24 @@ func (db *DB) truncate(off int64) error {
 }
 
 func record(s state) ([]byte, error) {
-	p, err := json.Marshal(s)
+	return makeRecord(s, nil)
+}
+
+func makeRecord(s state, defs map[string][]Index) ([]byte, error) {
+	var payload any = s
+	if len(defs) != 0 {
+		payload = snapshot{Data: s, Indexes: defs}
+	}
+	p, err := json.Marshal(payload)
 	if err != nil {
 		return nil, err
 	}
 	b := make([]byte, headerSize+len(p))
-	copy(b, magic[:])
+	if len(defs) != 0 {
+		copy(b, magicV2[:])
+	} else {
+		copy(b, magic[:])
+	}
 	binary.BigEndian.PutUint64(b[4:12], uint64(len(p)))
 	binary.BigEndian.PutUint32(b[12:16], crc32.ChecksumIEEE(p))
 	binary.BigEndian.PutUint32(b[16:20], crc32.ChecksumIEEE(b[:16]))
@@ -158,7 +197,15 @@ func record(s state) ([]byte, error) {
 }
 
 func (db *DB) commit(s state) error {
-	b, err := record(s)
+	return db.commitIndexes(s, db.indexDefs)
+}
+
+func (db *DB) commitIndexes(s state, defs map[string][]Index) error {
+	indexes, err := buildIndexes(s, defs)
+	if err != nil {
+		return err
+	}
+	b, err := makeRecord(s, defs)
 	if err != nil {
 		return err
 	}
@@ -174,6 +221,8 @@ func (db *DB) commit(s state) error {
 		return err
 	}
 	db.data = s
+	db.indexDefs = defs
+	db.indexData = indexes
 	db.total += int64(len(b))
 	db.live = int64(len(b))
 	if float64(db.total-db.live)/float64(db.total) >= db.threshold {
@@ -306,7 +355,7 @@ func (db *DB) Compact() error {
 }
 
 func (db *DB) compact() error {
-	b, err := record(db.data)
+	b, err := makeRecord(db.data, db.indexDefs)
 	if err != nil {
 		return err
 	}

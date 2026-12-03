@@ -90,7 +90,7 @@ func (matcher *matcher) match(d Map, q Map) (bool, error) {
 			result = result && matched
 			continue
 		}
-		if strings.HasPrefix(k, "$") {
+		if strings.HasPrefix(k, Op) {
 			return false, fmt.Errorf("jsondb: unsupported operator %s", k)
 		}
 		actual, exists := d[k]
@@ -98,7 +98,7 @@ func (matcher *matcher) match(d Map, q Map) (bool, error) {
 		isOp := false
 		if ok {
 			for op := range ops {
-				if strings.HasPrefix(op, "$") {
+				if strings.HasPrefix(op, Op) {
 					isOp = true
 				}
 			}
@@ -202,7 +202,7 @@ func (matcher *matcher) match(d Map, q Map) (bool, error) {
 					return false, errors.New("jsondb: $not requires an operator object")
 				}
 				for k := range sub {
-					if !strings.HasPrefix(k, "$") {
+					if !strings.HasPrefix(k, Op) {
 						return false, errors.New("jsondb: $not requires an operator object")
 					}
 				}
@@ -268,7 +268,7 @@ func (matcher *matcher) match(d Map, q Map) (bool, error) {
 	return result, nil
 }
 
-func filtered(s state, name string, filter Map, opts findOptions, operators map[string]Operator) ([]Map, error) {
+func filtered(s state, name string, filter Map, opts findOptions, operators map[string]Operator, indexes *collectionIndexes) ([]Map, error) {
 	if opts.Skip < 0 || opts.Limit < 0 {
 		return nil, errors.New("jsondb: negative pagination")
 	}
@@ -294,13 +294,32 @@ func filtered(s state, name string, filter Map, opts findOptions, operators map[
 		}
 	}
 	out := []Map{}
-	for _, d := range s[name] {
+	docs := s[name]
+	var ids idSet
+	if len(operators) == 0 {
+		ids = candidates(indexes, q)
+	}
+	visit := func(d Map) error {
 		ok, e := matcher.match(d, q)
 		if e != nil {
-			return nil, e
+			return e
 		}
 		if ok {
 			out = append(out, d)
+		}
+		return nil
+	}
+	if ids == nil {
+		for _, d := range docs {
+			if e := visit(d); e != nil {
+				return nil, e
+			}
+		}
+	} else {
+		for id := range ids {
+			if e := visit(docs[id]); e != nil {
+				return nil, e
+			}
 		}
 	}
 	sort.Slice(out, func(i, j int) bool {
@@ -319,7 +338,7 @@ func filtered(s state, name string, filter Map, opts findOptions, operators map[
 				return c < 0
 			}
 		}
-		return out[i]["_id"].(string) < out[j]["_id"].(string)
+		return out[i][Id].(string) < out[j][Id].(string)
 	})
 	if opts.Skip >= len(out) {
 		return []Map{}, nil

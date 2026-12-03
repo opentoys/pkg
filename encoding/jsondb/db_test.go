@@ -10,6 +10,60 @@ import (
 	"testing"
 )
 
+func TestDatabaseIsolation(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	a, err := Open(filepath.Join(dir, "a"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	b, err := Open(filepath.Join(dir, "b"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close()
+	if err := a.Collection("items").Insert(ctx, Map{"_id": "same", "value": "a"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Collection("items").Insert(ctx, Map{"_id": "same", "value": "b"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Collection("items").Delete(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	docs, err := b.Collection("items").Find(ctx, nil, nil)
+	if err != nil || len(docs) != 1 || docs[0]["value"] != "b" {
+		t.Fatalf("other database changed: %v %v", docs, err)
+	}
+}
+
+func TestCustomOperatorErrorsOnNonmatchingDocuments(t *testing.T) {
+	ctx := context.Background()
+	db, err := Open(filepath.Join(t.TempDir(), "db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	c := db.Collection("items")
+	if err := c.Insert(ctx, Map{"_id": "a", "group": "selected", "value": "ok"}, Map{"_id": "b", "group": "other", "value": "error"}); err != nil {
+		t.Fatal(err)
+	}
+	want := errors.New("operator failure")
+	if err := db.RegisterOperator("$check", func(value any, _ bool, _ any) (bool, error) {
+		if value == "error" {
+			return false, want
+		}
+		return true, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_, err = c.Find(ctx, Map{"group": "selected", "value": Map{"$check": true}}, nil)
+	if !errors.Is(err, want) {
+		t.Fatalf("got %v, want operator error", err)
+	}
+}
+
 func TestCRUDTransactionAndRecovery(t *testing.T) {
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "db")

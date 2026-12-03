@@ -20,11 +20,27 @@ func (c *Collection) Aggregate(ctx context.Context, pipeline []Map) ([]Map, erro
 	if raw != nil {
 		stages = raw.([]any)
 	}
-	docs, err := c.Find(ctx, nil, nil)
+	matcher := matcher{operators: c.operatorSnapshot()}
+	var first Map
+	if len(stages) > 0 && len(matcher.operators) == 0 && ctx != nil && ctx.Err() == nil {
+		if stage, ok := stages[0].(map[string]any); ok && len(stage) == 1 {
+			if arg, ok := stage[OpMatch]; ok {
+				filter, ok := arg.(map[string]any)
+				if !ok {
+					return nil, errors.New("jsondb: $match requires an object")
+				}
+				if _, err := matcher.match(nil, filter); err != nil {
+					return nil, err
+				}
+				first = filter
+				stages = stages[1:]
+			}
+		}
+	}
+	docs, err := c.Find(ctx, first, nil)
 	if err != nil {
 		return nil, err
 	}
-	matcher := matcher{operators: c.operatorSnapshot()}
 	for _, item := range stages {
 		stage, ok := item.(map[string]any)
 		if !ok || len(stage) != 1 {
@@ -35,7 +51,7 @@ func (c *Collection) Aggregate(ctx context.Context, pipeline []Map) ([]Map, erro
 				return nil, err
 			}
 			switch op {
-			case "$match":
+			case OpMatch:
 				filter, ok := arg.(map[string]any)
 				if !ok {
 					return nil, errors.New("jsondb: $match requires an object")
@@ -54,7 +70,7 @@ func (c *Collection) Aggregate(ctx context.Context, pipeline []Map) ([]Map, erro
 					}
 				}
 				docs = result
-			case "$group":
+			case OpGroup:
 				spec, ok := arg.(map[string]any)
 				if !ok {
 					return nil, errors.New("jsondb: $group requires an object")
@@ -63,7 +79,7 @@ func (c *Collection) Aggregate(ctx context.Context, pipeline []Map) ([]Map, erro
 				if err != nil {
 					return nil, err
 				}
-			case "$sort":
+			case OpSort:
 				spec, ok := arg.(map[string]any)
 				if !ok || len(spec) != 1 {
 					return nil, errors.New("jsondb: $sort requires one field")
@@ -87,16 +103,16 @@ func (c *Collection) Aggregate(ctx context.Context, pipeline []Map) ([]Map, erro
 						return cmp < 0
 					})
 				}
-			case "$skip", "$limit":
+			case OpSkip, OpLimit:
 				n, ok := arg.(float64)
-				if !ok || n < 0 || math.Trunc(n) != n || n >= float64(math.MaxInt) || (op == "$limit" && n == 0) {
+				if !ok || n < 0 || math.Trunc(n) != n || n >= float64(math.MaxInt) || (op == OpLimit && n == 0) {
 					return nil, fmt.Errorf("jsondb: invalid %s", op)
 				}
 				count := int(n)
 				if count > len(docs) {
 					count = len(docs)
 				}
-				if op == "$skip" {
+				if op == OpSkip {
 					docs = docs[count:]
 				} else {
 					docs = docs[:count]
@@ -115,22 +131,22 @@ type accumulator struct {
 }
 
 func aggregateGroup(docs []Map, spec Map) ([]Map, error) {
-	id, ok := spec["_id"]
+	id, ok := spec[Id]
 	if !ok {
 		return nil, errors.New("jsondb: $group requires _id")
 	}
 	if id != nil {
 		field, ok := id.(string)
-		if !ok || !strings.HasPrefix(field, "$") || len(field) == 1 {
+		if !ok || !strings.HasPrefix(field, Op) || len(field) == 1 {
 			return nil, errors.New("jsondb: group _id must be null or a field reference")
 		}
 	}
 	accumulators := map[string]accumulator{}
 	for name, expression := range spec {
-		if name == "_id" {
+		if name == Id {
 			continue
 		}
-		if name == "" || strings.HasPrefix(name, "$") {
+		if name == "" || strings.HasPrefix(name, Op) {
 			return nil, errors.New("jsondb: invalid accumulator name")
 		}
 		obj, ok := expression.(map[string]any)
@@ -139,15 +155,15 @@ func aggregateGroup(docs []Map, spec Map) ([]Map, error) {
 		}
 		for op, arg := range obj {
 			switch op {
-			case "$sum", "$avg", "$min", "$max":
+			case OpSum, OpAvg, OpMin, OpMax:
 				if field, ok := arg.(string); ok {
-					if !strings.HasPrefix(field, "$") || len(field) == 1 {
+					if !strings.HasPrefix(field, Op) || len(field) == 1 {
 						return nil, errors.New("jsondb: invalid field reference")
 					}
 				} else if _, ok := arg.(float64); !ok {
 					return nil, errors.New("jsondb: accumulator requires a field reference or number")
 				}
-			case "$count":
+			case OpCount:
 				m, ok := arg.(map[string]any)
 				if !ok || len(m) != 0 {
 					return nil, errors.New("jsondb: $count requires an empty object")
@@ -176,12 +192,12 @@ func aggregateGroup(docs []Map, spec Map) ([]Map, error) {
 		key := string(b)
 		g := groups[key]
 		if g == nil {
-			g = &groupState{doc: Map{"_id": keyValue}, counts: map[string]int{}}
+			g = &groupState{doc: Map{Id: keyValue}, counts: map[string]int{}}
 			groups[key] = g
 			keys = append(keys, key)
 		}
 		for name, a := range accumulators {
-			if a.op == "$count" {
+			if a.op == OpCount {
 				g.counts[name]++
 				g.doc[name] = float64(g.counts[name])
 				continue
@@ -199,14 +215,14 @@ func aggregateGroup(docs []Map, spec Map) ([]Map, error) {
 			}
 			old, exists := g.doc[name].(float64)
 			switch a.op {
-			case "$sum", "$avg":
+			case OpSum, OpAvg:
 				g.doc[name] = old + n
 				g.counts[name]++
-			case "$min":
+			case OpMin:
 				if !exists || n < old {
 					g.doc[name] = n
 				}
-			case "$max":
+			case OpMax:
 				if !exists || n > old {
 					g.doc[name] = n
 				}
@@ -218,11 +234,11 @@ func aggregateGroup(docs []Map, spec Map) ([]Map, error) {
 	for _, key := range keys {
 		g := groups[key]
 		for name, a := range accumulators {
-			if a.op == "$avg" && g.counts[name] > 0 {
+			if a.op == OpAvg && g.counts[name] > 0 {
 				g.doc[name] = g.doc[name].(float64) / float64(g.counts[name])
 			}
 			if _, ok := g.doc[name]; !ok {
-				if a.op == "$sum" || a.op == "$count" {
+				if a.op == OpSum || a.op == OpCount {
 					g.doc[name] = float64(0)
 				} else {
 					g.doc[name] = nil
