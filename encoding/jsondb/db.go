@@ -20,7 +20,8 @@ type Map = map[string]any
 type state map[string]map[string]Map
 type Option func(*DB)
 
-// WithCompactionThreshold support (0,1), default0.5
+// WithCompactionThreshold sets the obsolete-record ratio for automatic compaction
+// when the database file exceeds 32 MiB. The default is 0.5.
 func WithCompactionThreshold(v float64) Option { return func(db *DB) { db.threshold = v } }
 
 type DB struct {
@@ -52,6 +53,7 @@ type Collection struct {
 }
 
 const headerSize = 20
+const minCompactionSize = 32 << 20
 
 var magic = [4]byte{'J', 'D', 'B', 1}
 var magicV2 = [4]byte{'J', 'D', 'B', 2}
@@ -225,7 +227,7 @@ func (db *DB) commitIndexes(s state, defs map[string][]Index) error {
 	db.indexData = indexes
 	db.total += int64(len(b))
 	db.live = int64(len(b))
-	if float64(db.total-db.live)/float64(db.total) >= db.threshold {
+	if db.total > minCompactionSize && float64(db.total-db.live)/float64(db.total) >= db.threshold {
 		_ = db.compact()
 	}
 	return nil

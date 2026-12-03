@@ -228,6 +228,33 @@ func TestAutomaticCompaction(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	if db.total == db.live {
+		t.Fatal("small database was compacted")
+	}
+	// Write valid snapshots that put the log exactly at the size boundary.
+	small := state{"items": {"a": {"_id": "a", "n": float64(5)}}}
+	large := state{"items": {"a": {"_id": "a", "padding": ""}}}
+	smallRecord, err := record(small)
+	if err != nil {
+		t.Fatal(err)
+	}
+	largeRecord, err := record(large)
+	if err != nil {
+		t.Fatal(err)
+	}
+	large["items"]["a"]["padding"] = strings.Repeat("x", int(minCompactionSize-db.total-int64(len(smallRecord))-int64(len(largeRecord))))
+	if err = db.commit(large); err != nil {
+		t.Fatal(err)
+	}
+	if err = db.commit(small); err != nil {
+		t.Fatal(err)
+	}
+	if db.total != minCompactionSize {
+		t.Fatalf("compacted at size boundary: %d", db.total)
+	}
+	if err = db.commit(small); err != nil {
+		t.Fatal(err)
+	}
 	if db.total != db.live {
 		t.Fatalf("automatic compaction did not run: total=%d live=%d", db.total, db.live)
 	}
