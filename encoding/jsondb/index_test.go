@@ -33,7 +33,7 @@ func TestIndexQueriesAndRecovery(t *testing.T) {
 	filters := []Map{{"n": 5}, {"n": Map{OpIn: []any{1, 3, 7}}}, {"n": Map{OpGte: 3, OpLt: 8}}, {"group": "2", "n": Map{OpGt: 3}}, {OpAnd: []any{Map{"n": Map{OpLt: 6}}, Map{"group": "1"}}}, {OpOr: []any{Map{"n": 2}, Map{"group": "4"}}}, {OpOr: []any{Map{"n": 2}, Map{"flag": true}}}, {"nullable": nil}, {"nullable": Map{OpEq: nil}}, {"n": "1"}, {"group": Map{OpGt: "1"}, OpSort: Map{"n": -1}, OpSkip: 3, OpLimit: 8}, {"_id": "42"}}
 	expected := make([][]Map, len(filters))
 	for i, f := range filters {
-		expected[i], err = c.Find(ctx, f, nil)
+		expected[i], err = c.Find(ctx, f)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -49,7 +49,7 @@ func TestIndexQueriesAndRecovery(t *testing.T) {
 	check := func() {
 		t.Helper()
 		for i, f := range filters {
-			got, e := c.Find(ctx, f, nil)
+			got, e := c.Find(ctx, f)
 			if e != nil || !reflect.DeepEqual(got, expected[i]) {
 				t.Fatalf("filter %v: got %v, want %v, err %v", f, got, expected[i], e)
 			}
@@ -110,7 +110,7 @@ func TestIndexTransactions(t *testing.T) {
 		if _, err := tc.Update(ctx, Map{"n": 1}, Map{"n": 2}); err != nil {
 			return err
 		}
-		got, err := tc.Find(ctx, Map{"n": 2}, nil)
+		got, err := tc.Find(ctx, Map{"n": 2})
 		if err != nil || len(got) != 1 {
 			t.Fatalf("transaction lookup %v %v", got, err)
 		}
@@ -119,7 +119,7 @@ func TestIndexTransactions(t *testing.T) {
 	if !errors.Is(err, rollback) {
 		t.Fatal(err)
 	}
-	got, err := c.Find(ctx, Map{"n": 1}, nil)
+	got, err := c.Find(ctx, Map{"n": 1})
 	if err != nil || len(got) != 1 {
 		t.Fatalf("rollback %v %v", got, err)
 	}
@@ -129,7 +129,7 @@ func TestIndexTransactions(t *testing.T) {
 	if n, err := c.Delete(ctx, Map{"n": 2}); err != nil || n != 1 {
 		t.Fatalf("delete %d %v", n, err)
 	}
-	got, err = c.Find(ctx, Map{"n": 2}, nil)
+	got, err = c.Find(ctx, Map{"n": 2})
 	if err != nil || len(got) != 0 {
 		t.Fatalf("stale index %v %v", got, err)
 	}
@@ -248,7 +248,7 @@ func TestIndexIsolationAndFailedCommit(t *testing.T) {
 	if _, err := a.Collection("x").Update(ctx, Map{"n": 1}, Map{"n": 2}); err == nil {
 		t.Fatal("write succeeded on closed file")
 	}
-	got, err := a.Collection("x").Find(ctx, Map{"n": 1}, nil)
+	got, err := a.Collection("x").Find(ctx, Map{"n": 1})
 	if err != nil || len(got) != 1 {
 		t.Fatalf("failed commit published data or index: %v %v", got, err)
 	}
@@ -281,7 +281,7 @@ func TestIndexAggregateAndOperators(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	_, err = c.Find(ctx, Map{"n": 1, "v": Map{"$fail": true}}, nil)
+	_, err = c.Find(ctx, Map{"n": 1, "v": Map{"$fail": true}})
 	if !errors.Is(err, want) {
 		t.Fatalf("custom error: %v", err)
 	}
@@ -313,7 +313,7 @@ func BenchmarkIndexFind(b *testing.B) {
 					b.ReportAllocs()
 					b.ResetTimer()
 					for i := 0; i < b.N; i++ {
-						if _, err := db.Collection("x").Find(ctx, Map{"n": 0}, nil); err != nil {
+						if _, err := db.Collection("x").Find(ctx, Map{"n": 0}); err != nil {
 							b.Fatal(err)
 						}
 					}
@@ -385,7 +385,7 @@ func TestIndexedCrossCollectionTransaction(t *testing.T) {
 			if err := c.Insert(ctx, Map{"_id": "new", "value": 2}); err != nil {
 				return err
 			}
-			got, err := c.Find(ctx, Map{"value": 2}, nil)
+			got, err := c.Find(ctx, Map{"value": 2})
 			if err != nil || len(got) != 2 {
 				return fmt.Errorf("transaction lookup: %v %v", got, err)
 			}
@@ -396,7 +396,7 @@ func TestIndexedCrossCollectionTransaction(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, name := range []string{"a", "b"} {
-		got, err := db.Collection(name).Find(ctx, Map{"value": 2}, nil)
+		got, err := db.Collection(name).Find(ctx, Map{"value": 2})
 		if err != nil || len(got) != 2 {
 			t.Fatalf("%s: %v %v", name, got, err)
 		}
@@ -524,7 +524,7 @@ func TestDefaultIDSkipIndex(t *testing.T) {
 			filter Map
 			want   []string
 		}{{Map{"_id": "b"}, []string{"b"}}, {Map{"_id": Map{OpIn: []any{"a", "c"}}}, []string{"a", "c"}}, {Map{"_id": Map{OpGte: "b"}}, []string{"b", "c"}}} {
-			got, err := c.Find(ctx, tc.filter, nil)
+			got, err := c.Find(ctx, tc.filter)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -543,7 +543,7 @@ func TestDefaultIDSkipIndex(t *testing.T) {
 		if err := tc.Insert(ctx, Map{"_id": "d"}); err != nil {
 			return err
 		}
-		got, err := tc.Find(ctx, Map{"_id": Map{OpGt: "c"}}, nil)
+		got, err := tc.Find(ctx, Map{"_id": Map{OpGt: "c"}})
 		if err != nil || len(got) != 1 || got[0]["_id"] != "d" {
 			return fmt.Errorf("transaction: %v %v", got, err)
 		}
@@ -595,7 +595,7 @@ func TestUniqueIndex(t *testing.T) {
 	if err = c.Insert(ctx, Map{"_id": "c", "key": "same"}, Map{"_id": "d", "key": "new"}); err == nil {
 		t.Fatal("duplicate batch accepted")
 	}
-	got, err := c.Find(ctx, Map{"_id": "d"}, nil)
+	got, err := c.Find(ctx, Map{"_id": "d"})
 	if err != nil || len(got) != 0 {
 		t.Fatalf("batch partly published: %v %v", got, err)
 	}
@@ -630,7 +630,7 @@ func TestUniqueIndex(t *testing.T) {
 	if err == nil {
 		t.Fatal("duplicate transaction committed")
 	}
-	got, err = c.Find(ctx, Map{"key": "other"}, nil)
+	got, err = c.Find(ctx, Map{"key": "other"})
 	if err != nil || len(got) != 1 || got[0]["_id"] != "a" {
 		t.Fatalf("failed transaction changed data: %v %v", got, err)
 	}
@@ -674,7 +674,7 @@ func TestUniqueIndexNumericEquality(t *testing.T) {
 	if err := c.Insert(ctx, Map{"_id": "d", "v": Map{"n": 0}}); err == nil {
 		t.Fatal("signed zero bypassed uniqueness")
 	}
-	got, err := c.Find(ctx, Map{"v": Map{OpGte: 2}}, nil)
+	got, err := c.Find(ctx, Map{"v": Map{OpGte: 2}})
 	if err != nil || len(got) != 2 {
 		t.Fatalf("unique index range: %v %v", got, err)
 	}

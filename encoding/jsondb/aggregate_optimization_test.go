@@ -45,7 +45,7 @@ func TestAggregateOptimizedPaths(t *testing.T) {
 		t.Fatalf("group order: %v %v", got, err)
 	}
 	got[0][Id].(map[string]any)["nested"].([]any)[0] = "changed"
-	docs, err := c.Find(ctx, Map{Id: "a"}, nil)
+	docs, err := c.Find(ctx, Map{Id: "a"})
 	if err != nil || docs[0]["key"].(map[string]any)["nested"].([]any)[0] != "a" {
 		t.Fatalf("result aliases database: %v %v", docs, err)
 	}

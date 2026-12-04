@@ -74,7 +74,7 @@ func TestAOFIncrementalRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	got, err := db.Collection("x").Find(ctx, nil, nil)
+	got, err := db.Collection("x").Find(ctx, nil)
 	if err != nil || !reflect.DeepEqual(got, []Map{{Id: "a", "name": "after"}}) {
 		t.Fatalf("recovery %v %v", got, err)
 	}
@@ -128,7 +128,7 @@ func TestAOFTornTransaction(t *testing.T) {
 	}
 	defer db.Close()
 	for _, name := range []string{"a", "b"} {
-		got, err := db.Collection(name).Find(ctx, Map{Id: "new"}, nil)
+		got, err := db.Collection(name).Find(ctx, Map{Id: "new"})
 		if err != nil || len(got) != 0 {
 			t.Fatalf("partial transaction %s: %v %v", name, got, err)
 		}

@@ -25,7 +25,7 @@ func main() {
 		jsondb.OpSort:  jsondb.Map{"created_on": false},
 		jsondb.OpSkip:  0,
 		jsondb.OpLimit: 0,
-	}, nil)
+	})
 
 	users.Update(context.Background(), jsondb.Map{}, jsondb.Map{})
 

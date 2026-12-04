@@ -17,6 +17,7 @@ const (
 	OpType   = "$type"   // {$type: "string"}
 	OpExists = "$exists" // {$exists: {filed1: true, filed2: false}} // 字段是否存在或不存在
 	OpRegex  = "$regex"  // {$regex: "[0-1]{11}"}
+	OpSelect = "$select" // 字段投影
 
 	OpSize    = "$size"    // {tags: {$size: {$gt: 2}}}
 	OpInclude = "$include" // {tags: {$include: "xxx"}} / {tags: {$include: {$regex: "[0-9]"}}}

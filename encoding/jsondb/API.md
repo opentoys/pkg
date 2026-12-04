@@ -45,7 +45,7 @@ n, err := users.Update(ctx,
 rows, err := users.Find(ctx, jsondb.Map{
     jsondb.OpSort: jsondb.Map{"age": false},
     jsondb.OpSkip: 0, jsondb.OpLimit: 10,
-}, nil)
+})
 
 groups, err := users.Aggregate(ctx, []jsondb.Map{
     {"$group": jsondb.Map{"_id": "$team", "count": jsondb.Map{"$sum": 1}}},
@@ -89,7 +89,7 @@ func (tx *Tx) Collection(name string) *Collection
 func (tx *Tx) Commit() error
 func (tx *Tx) Rollback() error
 func (c *Collection) Insert(ctx context.Context, docs ...Map) error
-func (c *Collection) Find(ctx context.Context, filter Map, projection Select) ([]Map, error)
+func (c *Collection) Find(ctx context.Context, filter Map) ([]Map, error)
 func (c *Collection) Update(ctx context.Context, filter, update Map) (int, error)
 func (c *Collection) Delete(ctx context.Context, filter Map) (int, error)
 func (c *Collection) Aggregate(ctx context.Context, pipeline []Map) ([]Map, error)
@@ -163,7 +163,7 @@ if err != nil {
 ### 查询文档
 
 ```go
-rows, err := users.Find(ctx, jsondb.Map{"age": jsondb.Map{jsondb.OpGte: 18}}, nil)
+rows, err := users.Find(ctx, jsondb.Map{"age": jsondb.Map{jsondb.OpGte: 18}})
 if err != nil {
     return err
 }
@@ -172,7 +172,7 @@ for _, row := range rows {
 }
 ```
 
-第三个参数控制字段投影；传入 `nil` 返回全部字段。结果为 JSON 深拷贝，修改结果不会修改数据库。
+OpSelect 控制字段投影；传入 `nil` 返回全部字段。结果为 JSON 深拷贝，修改结果不会修改数据库。
 
 <a id="update"></a>
 ### 更新文档
@@ -265,7 +265,8 @@ rows, err := users.Find(ctx, jsondb.Map{
     "age": jsondb.Map{jsondb.OpGte: 18},
     jsondb.OpSort: jsondb.Map{"age": false},
     jsondb.OpSkip: 5, jsondb.OpLimit: 10,
-}, jsondb.Select{"name": true, "age": true})
+    jsondb.OpSelect: jsondb.Select{"name": true, "age": true},
+})
 ```
 
 <a id="projection"></a>
@@ -275,9 +276,9 @@ rows, err := users.Find(ctx, jsondb.Map{
 
 ```go
 // 只返回 name 和 age（不自动包含 _id）
-rows, err := users.Find(ctx, nil, jsondb.Select{"name": true, "age": true})
+rows, err := users.Find(ctx, jsondb.Map{jsondb.OpSelect: jsondb.Select{"name": true, "age": true}})
 // 返回除 password 外的所有字段
-rows, err = users.Find(ctx, nil, jsondb.Select{"password": false})
+rows, err = users.Find(ctx, jsondb.Map{jsondb.OpSelect: jsondb.Select{"password": false}})
 ```
 
 <a id="custom-operators"></a>
@@ -292,7 +293,7 @@ err := db.RegisterOperator("$startsWith", func(value any, exists bool, operand a
     text, ok := value.(string)
     return exists && ok && strings.HasPrefix(text, prefix), nil
 })
-rows, err := users.Find(ctx, jsondb.Map{"name": jsondb.Map{"$startsWith": "Al"}}, nil)
+rows, err := users.Find(ctx, jsondb.Map{"name": jsondb.Map{"$startsWith": "Al"}})
 ```
 
 示例需要导入 `fmt` 和 `strings`。名称必须以 `$` 开头且不能是已注册或保留的内置操作符；注册只在当前 `DB` 实例有效，重开后需重新注册。操作符用于字段条件，也支持 `$not`、`$include` 和聚合 `$match`。`exists` 区分字段缺失和字段值为 `null`；值和参数是 JSON 副本，数字为 `float64`。回调错误会使查询或写操作失败；空结果不会调用回调，因此回调只在实际处理文档时验证参数。回调可能并发执行，须自行保证线程安全；事务持有数据库锁，不要在回调中调用同一数据库的读写操作。

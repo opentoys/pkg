@@ -16,7 +16,7 @@ import (
 
 func TestData(t *testing.T) {
 	ctx := context.Background()
-	db, e := Open("data.db")
+	db, e := Open("data.db", WithCodec("jsonzip", JsonZip{}))
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -26,7 +26,7 @@ func TestData(t *testing.T) {
 	// post := db.Collection("posts")
 	// comment := db.Collection("comments")
 
-	// user.CreateIndex(ctx, "phone", IndexUnique)
+	user.CreateIndex(ctx, "phone", IndexUnique)
 	// user.CreateIndex(ctx, "name", IndexSkipTable)
 
 	fmt.Println(user.Indexes(ctx))
@@ -36,17 +36,21 @@ func TestData(t *testing.T) {
 		s := strconv.FormatInt(int64(k), 10)
 		users = append(users, Map{
 			"name":        "hello " + s,
-			"phone":       "523456789 " + s,
-			"pwd":         md5.Sum([]byte(s)),
+			"phone":       "5234567892m" + s,
+			"pwd":         fmt.Sprintf("%x", md5.Sum([]byte(s))),
 			"created_on":  time.Now().Format(time.DateTime),
 			"modified_on": time.Now().Format(time.DateTime),
 		})
 	}
+	var now = time.Now()
 	fmt.Println(user.Insert(ctx, users...))
+	fmt.Println(time.Since(now))
 
 	user.Update(ctx, Map{"phone": "523456789 1"}, Map{"name": "asdkjxxxxx"})
 
+	now = time.Now()
 	rows, err := user.Aggregate(ctx, []Map{
+		{OpMatch: Map{"name": Map{OpGte: "hello 1200"}}},
 		{OpGroup: Map{Id: nil, "count": Map{OpCount: Map{}}}},
 	})
 	if err != nil {
@@ -57,10 +61,11 @@ func TestData(t *testing.T) {
 		count = rows[0]["count"].(float64)
 	}
 	fmt.Println("count:", count)
+	fmt.Println(time.Since(now))
 
-	var now = time.Now()
-	fmt.Println(user.Find(ctx, Map{"phone": "523456789 1"}, Select{}))
-	// fmt.Println(user.Find(ctx, Map{"name": Map{OpGte: "hello 9980"}, OpSort: Map{"name": OpAsc}}, Select{}))
+	now = time.Now()
+	// fmt.Println(user.Find(ctx, Map{"phone": "5234567891"}, Select{}))
+	fmt.Println(user.Find(ctx, Map{"name": Map{OpGte: "hello 9980"}, OpSort: Map{"name": OpAsc}}))
 	fmt.Println(time.Since(now))
 
 }
@@ -87,7 +92,7 @@ func TestDatabaseIsolation(t *testing.T) {
 	if _, err := a.Collection("items").Delete(ctx, nil); err != nil {
 		t.Fatal(err)
 	}
-	docs, err := b.Collection("items").Find(ctx, nil, nil)
+	docs, err := b.Collection("items").Find(ctx, nil)
 	if err != nil || len(docs) != 1 || docs[0]["value"] != "b" {
 		t.Fatalf("other database changed: %v %v", docs, err)
 	}
@@ -113,7 +118,7 @@ func TestCustomOperatorErrorsOnNonmatchingDocuments(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	_, err = c.Find(ctx, Map{"group": "selected", "value": Map{"$check": true}}, nil)
+	_, err = c.Find(ctx, Map{"group": "selected", "value": Map{"$check": true}})
 	if !errors.Is(err, want) {
 		t.Fatalf("got %v, want operator error", err)
 	}
@@ -133,11 +138,11 @@ func TestCRUDTransactionAndRecovery(t *testing.T) {
 	if e = c.Insert(ctx, Map{"_id": "d"}, Map{"_id": "a"}); e == nil {
 		t.Fatal("duplicate accepted")
 	}
-	docs, e := c.Find(ctx, Map{"$and": []any{Map{"age": Map{"$gte": 2, "$lt": 6}}, Map{"team": Map{"$in": []any{"x"}}}}, OpSort: Map{"age": false}, OpSkip: 1, OpLimit: 1}, nil)
+	docs, e := c.Find(ctx, Map{"$and": []any{Map{"age": Map{"$gte": 2, "$lt": 6}}, Map{"team": Map{"$in": []any{"x"}}}}, OpSort: Map{"age": false}, OpSkip: 1, OpLimit: 1})
 	if e != nil || len(docs) != 1 || docs[0]["_id"] != "a" {
 		t.Fatalf("list: %v %v", docs, e)
 	}
-	if _, e = c.Find(ctx, Map{"age": Map{"$bad": 1}}, nil); e == nil {
+	if _, e = c.Find(ctx, Map{"age": Map{"$bad": 1}}); e == nil {
 		t.Fatal("unsupported filter")
 	}
 	if n, e := c.Update(ctx, Map{"age": Map{"$gt": 2}}, Map{"age": Map{"$inc": 1}, "active": true}); e != nil || n != 2 {
@@ -157,7 +162,7 @@ func TestCRUDTransactionAndRecovery(t *testing.T) {
 	if !errors.Is(e, rollback) {
 		t.Fatal(e)
 	}
-	if d, _ := db.Collection("other").Find(ctx, nil, nil); len(d) != 0 {
+	if d, _ := db.Collection("other").Find(ctx, nil); len(d) != 0 {
 		t.Fatal(d)
 	}
 	e = db.Transaction(ctx, func(tx *Tx) error {
@@ -192,11 +197,11 @@ func TestCRUDTransactionAndRecovery(t *testing.T) {
 		t.Fatal(e)
 	}
 	defer db.Close()
-	docs, e = db.Collection("users").Find(ctx, nil, nil)
+	docs, e = db.Collection("users").Find(ctx, nil)
 	if e != nil || len(docs) != 2 {
 		t.Fatalf("recovery %v %v", docs, e)
 	}
-	docs, e = db.Collection("other").Find(ctx, nil, nil)
+	docs, e = db.Collection("other").Find(ctx, nil)
 	if e != nil || len(docs) != 1 {
 		t.Fatalf("transaction recovery %v %v", docs, e)
 	}
@@ -225,7 +230,7 @@ func TestTailAndCorruption(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	docs, _ := db.Collection("x").Find(ctx, nil, nil)
+	docs, _ := db.Collection("x").Find(ctx, nil)
 	if len(docs) != 1 {
 		t.Fatal(docs)
 	}
@@ -254,7 +259,7 @@ func TestWriteFailureAndAtomicUpdate(t *testing.T) {
 	if _, e = c.Update(ctx, nil, Map{"n": Map{"$inc": 1}}); e == nil {
 		t.Fatal("invalid update accepted")
 	}
-	d, _ := c.Find(ctx, Map{"_id": "a"}, nil)
+	d, _ := c.Find(ctx, Map{"_id": "a"})
 	if d[0]["n"] != float64(1) {
 		t.Fatal(d)
 	}
@@ -321,7 +326,7 @@ func TestAutomaticCompaction(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	docs, err := db.Collection("items").Find(ctx, nil, nil)
+	docs, err := db.Collection("items").Find(ctx, nil)
 	if err != nil || len(docs) != 1 || docs[0]["n"] != float64(5) {
 		t.Fatalf("reopen: %v %v", docs, err)
 	}
@@ -354,7 +359,7 @@ func TestExplicitTransaction(t *testing.T) {
 	if err = tx.Rollback(); err == nil {
 		t.Fatal("rollback after commit succeeded")
 	}
-	if _, err = c.Find(ctx, nil, nil); err == nil {
+	if _, err = c.Find(ctx, nil); err == nil {
 		t.Fatal("closed transaction still usable")
 	}
 	tx, err = db.Begin(ctx)
@@ -388,7 +393,7 @@ func TestExplicitTransaction(t *testing.T) {
 	}
 	defer db.Close()
 	for _, name := range []string{"items", "other"} {
-		docs, e := db.Collection(name).Find(ctx, nil, nil)
+		docs, e := db.Collection(name).Find(ctx, nil)
 		if e != nil || len(docs) != 1 {
 			t.Fatalf("%s: %v, %v", name, docs, e)
 		}
@@ -415,7 +420,7 @@ func TestTransactionCallbackOwnsLifecycle(t *testing.T) {
 	if !errors.Is(err, expected) {
 		t.Fatal(err)
 	}
-	docs, err := db.Collection("x").Find(ctx, nil, nil)
+	docs, err := db.Collection("x").Find(ctx, nil)
 	if err != nil || len(docs) != 0 {
 		t.Fatalf("rollback: %v, %v", docs, err)
 	}
@@ -436,7 +441,7 @@ func TestFieldUpdates(t *testing.T) {
 	if err != nil || n != 1 {
 		t.Fatalf("update: %d %v", n, err)
 	}
-	docs, err := c.Find(ctx, nil, nil)
+	docs, err := c.Find(ctx, nil)
 	if err != nil || docs[0]["age"] != float64(3) || docs[0]["active"] != true || docs[0]["obsolete"] != nil || docs[0]["nested"].(map[string]any)["x"] != float64(1) || docs[0]["literal"].(map[string]any)["$inc"] != float64(3) {
 		t.Fatalf("document: %v %v", docs, err)
 	}
@@ -488,7 +493,7 @@ func TestNin(t *testing.T) {
 	if err = c.Insert(ctx, Map{"_id": "a", "status": "active"}, Map{"_id": "b", "status": "disabled"}, Map{"_id": "c"}, Map{"_id": "d", "status": []any{"disabled"}}); err != nil {
 		t.Fatal(err)
 	}
-	rows, err := c.Find(ctx, Map{"status": Map{OpNin: []string{"disabled"}}}, nil)
+	rows, err := c.Find(ctx, Map{"status": Map{OpNin: []string{"disabled"}}})
 	if err != nil || len(rows) != 3 || rows[0]["_id"] != "a" || rows[1]["_id"] != "c" || rows[2]["_id"] != "d" {
 		t.Fatalf("$nin: %v %v", rows, err)
 	}
@@ -496,7 +501,7 @@ func TestNin(t *testing.T) {
 	if err != nil || len(rows) != 4 {
 		t.Fatalf("empty $nin: %v %v", rows, err)
 	}
-	if _, err = c.Find(ctx, Map{"status": Map{"$nin": "disabled"}}, nil); err == nil {
+	if _, err = c.Find(ctx, Map{"status": Map{"$nin": "disabled"}}); err == nil {
 		t.Fatal("accepted non-array $nin")
 	}
 }
@@ -512,23 +517,23 @@ func TestFindOperators(t *testing.T) {
 	if err = c.Insert(ctx, Map{"_id": "a", "age": 21, "name": "Alice"}, Map{"_id": "b", "age": 30, "name": "Bob"}, Map{"_id": "c", "age": 15, "name": "Amy"}); err != nil {
 		t.Fatal(err)
 	}
-	rows, err := c.Find(ctx, Map{"age": Map{OpGt: 18}, "name": Map{OpRegex: "^A", OpType: "string"}, OpSort: Map{"age": false}, OpSkip: 0, OpLimit: 1}, nil)
+	rows, err := c.Find(ctx, Map{"age": Map{OpGt: 18}, "name": Map{OpRegex: "^A", OpType: "string"}, OpSort: Map{"age": false}, OpSkip: 0, OpLimit: 1})
 	if err != nil || len(rows) != 1 || rows[0]["_id"] != "a" {
 		t.Fatalf("find: %v %v", rows, err)
 	}
-	rows, err = c.Find(ctx, Map{OpNor: []Map{{"name": "Bob"}}, "age": Map{OpNot: Map{OpLt: 18}}}, nil)
+	rows, err = c.Find(ctx, Map{OpNor: []Map{{"name": "Bob"}}, "age": Map{OpNot: Map{OpLt: 18}}})
 	if err != nil || len(rows) != 1 || rows[0]["_id"] != "a" {
 		t.Fatalf("logic: %v %v", rows, err)
 	}
 	for _, q := range []Map{{OpSkip: -1}, {OpLimit: 1.5}, {OpSort: Map{"age": 0}}, {"name": Map{OpRegex: "["}}, {"name": Map{OpType: "date"}}} {
-		if _, err := c.Find(ctx, q, nil); err == nil {
+		if _, err := c.Find(ctx, q); err == nil {
 			t.Fatalf("accepted %v", q)
 		}
 	}
 	if _, err = c.Update(ctx, Map{"_id": "a"}, Map{"age": Map{OpDcr: 2}}); err != nil {
 		t.Fatal(err)
 	}
-	rows, err = c.Find(ctx, Map{"_id": "a"}, nil)
+	rows, err = c.Find(ctx, Map{"_id": "a"})
 	if err != nil || rows[0]["age"] != float64(19) {
 		t.Fatalf("decrement: %v %v", rows, err)
 	}
@@ -555,17 +560,17 @@ func TestFindProjection(t *testing.T) {
 		{Select{"age": false, "_id": false}, Map{"name": "Alice", "nested": Map{"x": float64(1)}}},
 		{Select{"name": true, "age": false}, Map{"name": "Alice"}},
 	} {
-		rows, e := c.Find(ctx, Map{"_id": "a"}, tc.projection)
+		rows, e := c.Find(ctx, Map{"_id": "a", OpSelect: tc.projection})
 		if e != nil || len(rows) != 1 || !reflect.DeepEqual(rows[0], tc.want) {
 			t.Fatalf("projection %v: %v %v", tc.projection, rows, e)
 		}
 	}
-	rows, err := c.Find(ctx, Map{OpSort: Map{"age": false}, OpLimit: 1}, Select{"name": true})
+	rows, err := c.Find(ctx, Map{OpSort: Map{"age": false}, OpLimit: 1, OpSelect: Select{"name": true}})
 	if err != nil || len(rows) != 1 || rows[0]["name"] != "Alice" {
 		t.Fatalf("sort before projection: %v %v", rows, err)
 	}
 	rows[0]["name"] = "changed"
-	all, err := c.Find(ctx, Map{"_id": "a"}, nil)
+	all, err := c.Find(ctx, Map{"_id": "a"})
 	if err != nil || all[0]["name"] != "Alice" {
 		t.Fatalf("modified stored document: %v %v", all, err)
 	}
@@ -593,7 +598,7 @@ func TestArrayOperators(t *testing.T) {
 		{Map{"tags": Map{OpInclude: Map{OpRegex: "^go[0-9]$"}}}, []string{"a"}},
 		{Map{"tags": Map{OpInclude: Map{"x": 1}}}, []string{"e"}},
 	} {
-		rows, e := c.Find(ctx, tc.filter, nil)
+		rows, e := c.Find(ctx, tc.filter)
 		if e != nil || len(rows) != len(tc.ids) {
 			t.Fatalf("%v: %v %v", tc.filter, rows, e)
 		}
@@ -604,7 +609,7 @@ func TestArrayOperators(t *testing.T) {
 		}
 	}
 	for _, filter := range []Map{{"tags": Map{OpSize: -1}}, {"tags": Map{OpSize: Map{OpGt: 1.5}}}, {"tags": Map{OpSize: Map{OpRegex: "x"}}}, {"tags": Map{OpInclude: Map{OpRegex: "["}}}} {
-		if _, e := c.Find(ctx, filter, nil); e == nil {
+		if _, e := c.Find(ctx, filter); e == nil {
 			t.Fatalf("accepted %v", filter)
 		}
 	}
@@ -646,7 +651,7 @@ func TestCustomOperators(t *testing.T) {
 			t.Fatalf("registered %s", bad.name)
 		}
 	}
-	rows, err := c.Find(ctx, Map{"name": Map{"$prefix": "Al"}}, nil)
+	rows, err := c.Find(ctx, Map{"name": Map{"$prefix": "Al"}})
 	if err != nil || len(rows) != 1 || rows[0]["_id"] != "a" || calls != 3 {
 		t.Fatalf("find %v %v calls %d", rows, err, calls)
 	}
@@ -682,10 +687,10 @@ func TestCustomOperators(t *testing.T) {
 		t.Fatal(err)
 	}
 	operand := []any{"original"}
-	if _, err = c.Find(ctx, Map{"tags": Map{"$mutate": operand}}, nil); err != nil {
+	if _, err = c.Find(ctx, Map{"tags": Map{"$mutate": operand}}); err != nil {
 		t.Fatal(err)
 	}
-	rows, err = c.Find(ctx, Map{"_id": "a"}, nil)
+	rows, err = c.Find(ctx, Map{"_id": "a"})
 	if err != nil || rows[0]["tags"].([]any)[0] != "alpha" || operand[0] != "original" {
 		t.Fatalf("mutated data: %v %v", rows, err)
 	}

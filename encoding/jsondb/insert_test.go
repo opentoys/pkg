@@ -37,11 +37,11 @@ func TestIncrementalInsertIndexesAndRollback(t *testing.T) {
 	if db.total != size {
 		t.Fatal("failed insert wrote to log")
 	}
-	got, err := c.Find(ctx, Map{Id: "b"}, nil)
+	got, err := c.Find(ctx, Map{Id: "b"})
 	if err != nil || len(got) != 0 {
 		t.Fatalf("partial insert: %v %v", got, err)
 	}
-	got, err = c.Find(ctx, Map{"n": Map{OpGte: 1}}, nil)
+	got, err = c.Find(ctx, Map{"n": Map{OpGte: 1}})
 	if err != nil || len(got) != 2 {
 		t.Fatalf("index lookup: %v %v", got, err)
 	}
@@ -54,7 +54,7 @@ func TestIncrementalInsertIndexesAndRollback(t *testing.T) {
 	if db.indexData["x"] != index || index.numbers["new"] != 0 || len(index.ids) != 2 {
 		t.Fatal("deleted ID was not reused")
 	}
-	got, err = c.Find(ctx, Map{"n": 1}, nil)
+	got, err = c.Find(ctx, Map{"n": 1})
 	if err != nil || len(got) != 0 {
 		t.Fatalf("stale index after deletion: %v %v", got, err)
 	}
@@ -66,7 +66,7 @@ func TestIncrementalInsertIndexesAndRollback(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	got, err = db.Collection("x").Find(ctx, Map{"n": 2}, nil)
+	got, err = db.Collection("x").Find(ctx, Map{"n": 2})
 	if err != nil || len(got) != 1 || got[0][Id] != "a" {
 		t.Fatalf("reopen: %v %v", got, err)
 	}
@@ -99,11 +99,11 @@ func TestIncrementalUpdateAndDelete(t *testing.T) {
 	if db.indexData["items"] != index {
 		t.Fatal("update rebuilt indexes")
 	}
-	got, err := c.Find(ctx, Map{"n": 1}, nil)
+	got, err := c.Find(ctx, Map{"n": 1})
 	if err != nil || len(got) != 0 {
 		t.Fatalf("stale old value: %v %v", got, err)
 	}
-	got, err = c.Find(ctx, Map{"n": Map{OpGte: 3}}, nil)
+	got, err = c.Find(ctx, Map{"n": Map{OpGte: 3}})
 	if err != nil || len(got) != 1 || got[0][Id] != "a" {
 		t.Fatalf("new value: %v %v", got, err)
 	}
@@ -116,7 +116,7 @@ func TestIncrementalUpdateAndDelete(t *testing.T) {
 	if err := c.Insert(ctx, Map{Id: "c", "n": 4, "u": "three"}); err != nil {
 		t.Fatal(err)
 	}
-	got, err = c.Find(ctx, Map{"n": 3}, nil)
+	got, err = c.Find(ctx, Map{"n": 3})
 	if err != nil || len(got) != 0 {
 		t.Fatalf("stale deleted value: %v %v", got, err)
 	}
@@ -128,7 +128,7 @@ func TestIncrementalUpdateAndDelete(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	got, err = db.Collection("items").Find(ctx, Map{"n": 4}, nil)
+	got, err = db.Collection("items").Find(ctx, Map{"n": 4})
 	if err != nil || len(got) != 1 || got[0][Id] != "c" {
 		t.Fatalf("recovery: %v %v", got, err)
 	}
@@ -179,7 +179,7 @@ func TestIncrementalMutationWriteFailure(t *testing.T) {
 			if err == nil {
 				t.Fatal("write succeeded")
 			}
-			got, err := c.Find(ctx, Map{"n": 1}, nil)
+			got, err := c.Find(ctx, Map{"n": 1})
 			if err != nil || len(got) != 1 || got[0][Id] != "a" {
 				t.Fatalf("failed write changed state: %v %v", got, err)
 			}

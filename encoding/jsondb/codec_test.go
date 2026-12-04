@@ -75,7 +75,7 @@ func TestJsonZipRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	got, err := db.Collection("items").Find(ctx, Map{Id: "a"}, nil)
+	got, err := db.Collection("items").Find(ctx, Map{Id: "a"})
 	if err != nil || len(got) != 1 || got[0]["value"] != want {
 		t.Fatalf("reopen: %v %v", got, err)
 	}
@@ -111,7 +111,7 @@ func TestCustomCodec(t *testing.T) {
 		t.Fatal(err)
 	}
 	c = db.Collection("items")
-	got, err := c.Find(ctx, Map{"number": 3}, nil)
+	got, err := c.Find(ctx, Map{"number": 3})
 	if err != nil || !reflect.DeepEqual(got, []Map{doc}) {
 		t.Fatalf("reopen %v %v", got, err)
 	}
@@ -136,7 +136,7 @@ func TestCustomCodec(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	got, err = db.Collection("items").Find(ctx, Map{"number": 4}, nil)
+	got, err = db.Collection("items").Find(ctx, Map{"number": 4})
 	if err != nil || len(got) != 1 {
 		t.Fatalf("compacted %v %v", got, err)
 	}

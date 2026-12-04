@@ -63,7 +63,7 @@ func (c *Collection) Aggregate(ctx context.Context, pipeline []Map) ([]Map, erro
 		}
 	}
 	if docs == nil && err == nil {
-		docs, err = c.Find(ctx, first, nil)
+		docs, err = c.Find(ctx, first)
 	}
 	if err != nil {
 		return nil, err

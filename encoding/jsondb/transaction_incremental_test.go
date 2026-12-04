@@ -40,7 +40,7 @@ func TestIncrementalTransactionCommitAndRollback(t *testing.T) {
 	if err = tx.Collection("y").Insert(ctx, Map{Id: "c", "v": true}); err != nil {
 		t.Fatal(err)
 	}
-	got, err := tc.Find(ctx, Map{"n": 3}, nil)
+	got, err := tc.Find(ctx, Map{"n": 3})
 	if err != nil || len(got) != 1 {
 		t.Fatalf("transaction view: %v %v", got, err)
 	}
@@ -50,7 +50,7 @@ func TestIncrementalTransactionCommitAndRollback(t *testing.T) {
 	if db.indexData["x"] != oldIndex {
 		t.Fatal("transaction rebuilt index")
 	}
-	got, err = c.Find(ctx, Map{"u": "two"}, nil)
+	got, err = c.Find(ctx, Map{"u": "two"})
 	if err != nil || len(got) != 1 || got[0][Id] != "a" {
 		t.Fatalf("unique swap: %v %v", got, err)
 	}
@@ -67,7 +67,7 @@ func TestIncrementalTransactionCommitAndRollback(t *testing.T) {
 	if !errors.Is(err, rollback) {
 		t.Fatal(err)
 	}
-	got, err = c.Find(ctx, Map{Id: "a"}, nil)
+	got, err = c.Find(ctx, Map{Id: "a"})
 	if err != nil || len(got) != 1 {
 		t.Fatalf("rollback: %v %v", got, err)
 	}
@@ -78,7 +78,7 @@ func TestIncrementalTransactionCommitAndRollback(t *testing.T) {
 	if err == nil {
 		t.Fatal("duplicate unique value committed")
 	}
-	got, err = c.Find(ctx, Map{"u": "two"}, nil)
+	got, err = c.Find(ctx, Map{"u": "two"})
 	if err != nil || len(got) != 1 {
 		t.Fatalf("failed commit changed state: %v %v", got, err)
 	}
@@ -90,11 +90,11 @@ func TestIncrementalTransactionCommitAndRollback(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	got, err = db.Collection("x").Find(ctx, Map{"n": 3}, nil)
+	got, err = db.Collection("x").Find(ctx, Map{"n": 3})
 	if err != nil || len(got) != 1 || got[0][Id] != "a" {
 		t.Fatalf("reopen: %v %v", got, err)
 	}
-	got, err = db.Collection("y").Find(ctx, nil, nil)
+	got, err = db.Collection("y").Find(ctx, nil)
 	if err != nil || len(got) != 1 || got[0][Id] != "c" {
 		t.Fatalf("cross collection: %v %v", got, err)
 	}
@@ -132,7 +132,7 @@ func TestIncrementalTransactionFailureAndEmptyCollection(t *testing.T) {
 	if err = c.Insert(ctx, Map{Id: "b"}, Map{Id: "a"}); err == nil {
 		t.Fatal("duplicate batch accepted")
 	}
-	got, err := c.Find(ctx, nil, nil)
+	got, err := c.Find(ctx, nil)
 	if err != nil || len(got) != 1 || got[0][Id] != "a" {
 		t.Fatalf("failed operation mutated transaction: %v %v", got, err)
 	}
@@ -154,7 +154,7 @@ func TestIncrementalTransactionFailureAndEmptyCollection(t *testing.T) {
 	if _, ok := db.data["empty"]; !ok {
 		t.Fatal("empty collection lost on reopen")
 	}
-	got, err = db.Collection("x").Find(ctx, nil, nil)
+	got, err = db.Collection("x").Find(ctx, nil)
 	if err != nil || !reflect.DeepEqual(got, []Map{}) {
 		t.Fatalf("failed commit recovered partial state: %v %v", got, err)
 	}

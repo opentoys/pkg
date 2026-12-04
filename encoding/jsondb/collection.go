@@ -41,7 +41,7 @@ func (c *Collection) Insert(ctx context.Context, docs ...Map) error {
 	return c.insertIncremental(ctx, docs)
 }
 
-func (c *Collection) Find(ctx context.Context, filter Map, projection Select) ([]Map, error) {
+func (c *Collection) Find(ctx context.Context, filter Map) ([]Map, error) {
 	query, o, err := findQuery(filter)
 	if err != nil {
 		return nil, err
@@ -60,13 +60,8 @@ func (c *Collection) Find(ctx context.Context, filter Map, projection Select) ([
 		if e != nil {
 			return e
 		}
-		include := false
-		for _, visible := range projection {
-			if visible {
-				include = true
-				break
-			}
-		}
+		projection, ok := filter[OpSelect].(Select)
+		include := ok && len(projection) > 0
 		for _, d := range v.([]any) {
 			doc := d.(map[string]any)
 			for field := range doc {
