@@ -121,9 +121,6 @@ func Open(path string, opts ...Option) (*DB, error) {
 	}
 	db.path = resolved
 	f := probe
-	if err != nil {
-		return nil, err
-	}
 	if err = lockDatabase(f); err != nil {
 		f.Close()
 		return nil, err
