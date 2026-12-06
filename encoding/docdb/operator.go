@@ -7,6 +7,7 @@ import (
 )
 
 // Operator evaluates a custom field predicate. Values are detached copies.
+// It must not call methods on the same database while the operation is active.
 type Operator func(value any, exists bool, operand any) (bool, error)
 
 // RegisterOperator registers a custom field predicate on this database.

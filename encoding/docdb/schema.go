@@ -51,6 +51,7 @@ type definition struct {
 	Indexes []indexDef
 }
 type collectionState struct {
+	mu sync.RWMutex
 	definition
 	layout    *layout
 	rows      map[string][]byte
@@ -292,22 +293,58 @@ func (c *Collection) schemaWrite(ctx context.Context, change schemaChange) error
 	if err := checkContext(ctx); err != nil {
 		return err
 	}
-	c.db.mu.Lock()
-	defer c.db.mu.Unlock()
-	if err := c.db.check(); err != nil {
+	db := c.db
+	committed := false
+	defer func() {
+		if committed {
+			db.autoCompact()
+		}
+	}()
+	db.mu.RLock()
+	defer db.mu.RUnlock()
+	if db.closed {
+		return errors.New("docdb: closed")
+	}
+	if change.Create != nil {
+		db.createMu.Lock()
+		defer db.createMu.Unlock()
+	}
+	db.registryMu.RLock()
+	s := db.data[c.name]
+	db.registryMu.RUnlock()
+	if change.Create != nil && s != nil {
+		return errors.New("docdb: collection already exists")
+	}
+	if s != nil {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+	}
+	if err := ctx.Err(); err != nil {
 		return err
 	}
-	next, err := changeDefinition(c.db.data[c.name], change)
+	next, err := changeDefinition(s, change)
 	if err != nil {
 		return err
 	}
-	batch := aofBatch{Schema: &change}
-	n, err := c.db.appendBatch(ctx, batch)
+	db.commitMu.Lock()
+	defer db.commitMu.Unlock()
+	if err := db.check(); err != nil {
+		return err
+	}
+	n, err := db.appendBatch(ctx, aofBatch{Schema: &change})
 	if err != nil {
 		return err
 	}
-	c.db.data[c.name] = next
-	c.db.finishWrite(n, c.db.live+int64(n))
+	if s == nil {
+		db.registryMu.Lock()
+		db.data[c.name] = next
+		db.registryMu.Unlock()
+	} else {
+		s.definition, s.layout, s.rows, s.indexData = next.definition, next.layout, next.rows, next.indexData
+		s.mappings = sync.Map{}
+	}
+	db.finishWrite(n, db.live+int64(n))
+	committed = true
 	return nil
 }
 func (c *Collection) Create(ctx context.Context, s Schema) error {

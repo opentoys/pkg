@@ -28,6 +28,9 @@ func WithCompactionThreshold(v float64) Option { return func(db *DB) { db.thresh
 
 type DB struct {
 	mu         sync.RWMutex
+	registryMu sync.RWMutex
+	createMu   sync.Mutex
+	commitMu   sync.Mutex
 	operatorMu sync.RWMutex
 	operators  map[string]Operator
 	file       *os.File
@@ -282,7 +285,11 @@ func (tx *Tx) Commit() error {
 	if err := tx.ctx.Err(); err != nil {
 		return err
 	}
-	return tx.commit()
+	err := tx.commit()
+	if err == nil && tx.db.total > minCompactionSize && float64(tx.db.total-tx.db.live)/float64(tx.db.total) >= tx.db.threshold {
+		_ = tx.db.compact()
+	}
+	return err
 }
 
 // Rollback discards transaction changes and releases the database lock.
@@ -438,7 +445,19 @@ func (db *DB) appendBatch(ctx context.Context, batch aofBatch) (int, error) {
 func (db *DB) finishWrite(n int, live int64) {
 	db.total += int64(n)
 	db.live = min(live, db.total)
-	if db.total > minCompactionSize && float64(db.total-db.live)/float64(db.total) >= db.threshold {
+}
+func (db *DB) autoCompact() {
+	db.mu.RLock()
+	db.commitMu.Lock()
+	needed := !db.failed && db.total > minCompactionSize && float64(db.total-db.live)/float64(db.total) >= db.threshold
+	db.commitMu.Unlock()
+	db.mu.RUnlock()
+	if !needed {
+		return
+	}
+	db.mu.Lock()
+	defer db.mu.Unlock()
+	if db.check() == nil && db.total > minCompactionSize && float64(db.total-db.live)/float64(db.total) >= db.threshold {
 		_ = db.compact()
 	}
 }

@@ -25,9 +25,16 @@ func (c *Collection) read(ctx context.Context, fn func(*collectionState) error) 
 	if c.db.closed {
 		return errors.New("docdb: closed")
 	}
+	c.db.registryMu.RLock()
 	s := c.db.data[c.name]
+	c.db.registryMu.RUnlock()
 	if s == nil {
 		return errors.New("docdb: collection not created")
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	return fn(s)
 }
@@ -62,20 +69,35 @@ func (c *Collection) write(ctx context.Context, fn func(*collectionState, rowSet
 		return nil
 	}
 	db := c.db
-	db.mu.Lock()
-	defer db.mu.Unlock()
-	if err := db.check(); err != nil {
-		return err
+	committed := false
+	defer func() {
+		if committed {
+			db.autoCompact()
+		}
+	}()
+	db.mu.RLock()
+	defer db.mu.RUnlock()
+	if db.closed {
+		return errors.New("docdb: closed")
 	}
+	db.registryMu.RLock()
 	s := db.data[c.name]
+	db.registryMu.RUnlock()
 	if s == nil {
 		return errors.New("docdb: collection not created")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	pending, err := fn(s, rowSet{base: s.rows})
 	if err != nil {
 		return err
 	}
-	return db.commitPending(ctx, map[string]map[string][]byte{c.name: pending})
+	err = db.commitPending(ctx, map[string]map[string][]byte{c.name: pending})
+	committed = err == nil
+	return err
 }
 func (c *Collection) Insert(ctx context.Context, values ...any) error {
 	return c.write(ctx, func(s *collectionState, rows rowSet) (map[string][]byte, error) {

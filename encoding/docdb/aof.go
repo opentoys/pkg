@@ -20,14 +20,18 @@ type aofBatch struct {
 
 func (db *DB) commitPending(ctx context.Context, pending map[string]map[string][]byte) error {
 	batch := aofBatch{}
-	live := db.live
+	states := make(map[string]*collectionState, len(pending))
+	var liveDelta int64
 	names := make([]string, 0, len(pending))
 	for name := range pending {
 		names = append(names, name)
 	}
 	sort.Strings(names)
 	for _, name := range names {
+		db.registryMu.RLock()
 		s := db.data[name]
+		db.registryMu.RUnlock()
+		states[name] = s
 		if err := s.checkPending(pending[name]); err != nil {
 			return err
 		}
@@ -43,14 +47,19 @@ func (db *DB) commitPending(ctx context.Context, pending map[string]map[string][
 				continue
 			}
 			batch.Operations = append(batch.Operations, aofOperation{Collection: name, ID: id, Row: row, Insert: old == nil, Delete: row == nil})
-			live += int64(len(row)-len(old)) * 4 / 3
+			liveDelta += int64(len(row)-len(old)) * 4 / 3
 			if old == nil {
-				live += int64(len(id) + 8)
+				liveDelta += int64(len(id) + 8)
 			}
 			if row == nil {
-				live -= int64(len(id) + 8)
+				liveDelta -= int64(len(id) + 8)
 			}
 		}
+	}
+	db.commitMu.Lock()
+	defer db.commitMu.Unlock()
+	if err := db.check(); err != nil {
+		return err
 	}
 	if len(batch.Operations) == 0 {
 		return checkContext(ctx)
@@ -60,9 +69,9 @@ func (db *DB) commitPending(ctx context.Context, pending map[string]map[string][
 		return err
 	}
 	for name, rows := range pending {
-		db.data[name].publish(rows)
+		states[name].publish(rows)
 	}
-	db.finishWrite(n, max(live, 0))
+	db.finishWrite(n, max(db.live+liveDelta, 0))
 	return nil
 }
 func (db *DB) replayBatch(batch aofBatch) error {

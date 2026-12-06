@@ -58,7 +58,8 @@ func (s JsonZip) Unmarshal(data []byte, v any) (e error) {
 }
 
 // Codec serializes database records. Implementations must round-trip the supplied typed log and snapshot structs,
-// including []byte rows, without changing their contents.
+// including []byte rows, without changing their contents. Codec methods must not
+// call methods on the same database while encoding or decoding its records.
 type Codec interface {
 	Marshal(any) ([]byte, error)
 	Unmarshal([]byte, any) error
