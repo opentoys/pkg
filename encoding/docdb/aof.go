@@ -28,9 +28,7 @@ func (db *DB) commitPending(ctx context.Context, pending map[string]map[string][
 	}
 	sort.Strings(names)
 	for _, name := range names {
-		db.registryMu.RLock()
 		s := db.data[name]
-		db.registryMu.RUnlock()
 		states[name] = s
 		if err := s.checkPending(pending[name]); err != nil {
 			return err
@@ -56,10 +54,6 @@ func (db *DB) commitPending(ctx context.Context, pending map[string]map[string][
 			}
 		}
 	}
-	if err := db.commitMu.LockContext(ctx); err != nil {
-		return err
-	}
-	defer db.commitMu.Unlock()
 	if err := db.check(); err != nil {
 		return err
 	}

@@ -27,11 +27,7 @@ type Option func(*DB)
 func WithCompactionThreshold(v float64) Option { return func(db *DB) { db.threshold = v } }
 
 type DB struct {
-	mu         contextRWMutex
-	registryMu sync.RWMutex
-	createMu   contextRWMutex
-	commitMu   contextRWMutex
-	operatorMu sync.RWMutex
+	mu         sync.RWMutex
 	operators  map[string]Operator
 	file       *os.File
 	commitFile interface {
@@ -261,9 +257,7 @@ func (db *DB) Begin(ctx context.Context) (*Tx, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if err := db.mu.LockContext(ctx); err != nil {
-		return nil, err
-	}
+	db.mu.Lock()
 	if err := db.check(); err != nil {
 		db.mu.Unlock()
 		return nil, err
@@ -448,18 +442,8 @@ func (db *DB) finishWrite(n int, live int64) {
 	db.total += int64(n)
 	db.live = min(live, db.total)
 }
-func (db *DB) autoCompact() {
-	db.mu.RLock()
-	db.commitMu.Lock()
-	needed := !db.failed && db.total > minCompactionSize && float64(db.total-db.live)/float64(db.total) >= db.threshold
-	db.commitMu.Unlock()
-	db.mu.RUnlock()
-	if !needed {
-		return
-	}
-	db.mu.Lock()
-	defer db.mu.Unlock()
-	if db.check() == nil && db.total > minCompactionSize && float64(db.total-db.live)/float64(db.total) >= db.threshold {
+func (db *DB) autoCompact(ctx context.Context) {
+	if ctx.Err() == nil && !db.failed && db.total > minCompactionSize && float64(db.total-db.live)/float64(db.total) >= db.threshold {
 		_ = db.compact()
 	}
 }

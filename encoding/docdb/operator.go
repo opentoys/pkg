@@ -19,8 +19,8 @@ func (db *DB) RegisterOperator(name string, fn Operator) error {
 	case OpEq, OpNe, OpGt, OpGte, OpLt, OpLte, OpIn, OpNin, OpType, OpExists, OpRegex, OpInc, OpDcr, OpUnset, OpSet, OpAnd, OpOr, OpNot, OpNor, OpSelect, OpSort, OpSkip, OpLimit, OpMatch, OpGroup, OpMax, OpMin, OpAvg, OpSum, "$count":
 		return fmt.Errorf("docdb: reserved operator %s", name)
 	}
-	db.operatorMu.Lock()
-	defer db.operatorMu.Unlock()
+	db.mu.Lock()
+	defer db.mu.Unlock()
 	if db.operators == nil {
 		db.operators = map[string]Operator{}
 	}
@@ -35,8 +35,6 @@ func (c *Collection) operatorSnapshot() map[string]Operator {
 	if c.tx != nil {
 		db = c.tx.db
 	}
-	db.operatorMu.RLock()
-	defer db.operatorMu.RUnlock()
 	copy := make(map[string]Operator, len(db.operators))
 	for k, v := range db.operators {
 		copy[k] = v
