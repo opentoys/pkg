@@ -51,7 +51,7 @@ type definition struct {
 	Indexes []indexDef
 }
 type collectionState struct {
-	mu sync.RWMutex
+	mu contextRWMutex
 	definition
 	layout    *layout
 	rows      map[string][]byte
@@ -300,13 +300,17 @@ func (c *Collection) schemaWrite(ctx context.Context, change schemaChange) error
 			db.autoCompact()
 		}
 	}()
-	db.mu.RLock()
+	if err := db.mu.RLockContext(ctx); err != nil {
+		return err
+	}
 	defer db.mu.RUnlock()
 	if db.closed {
 		return errors.New("docdb: closed")
 	}
 	if change.Create != nil {
-		db.createMu.Lock()
+		if err := db.createMu.LockContext(ctx); err != nil {
+			return err
+		}
 		defer db.createMu.Unlock()
 	}
 	db.registryMu.RLock()
@@ -316,7 +320,9 @@ func (c *Collection) schemaWrite(ctx context.Context, change schemaChange) error
 		return errors.New("docdb: collection already exists")
 	}
 	if s != nil {
-		s.mu.Lock()
+		if err := s.mu.LockContext(ctx); err != nil {
+			return err
+		}
 		defer s.mu.Unlock()
 	}
 	if err := ctx.Err(); err != nil {
@@ -326,7 +332,9 @@ func (c *Collection) schemaWrite(ctx context.Context, change schemaChange) error
 	if err != nil {
 		return err
 	}
-	db.commitMu.Lock()
+	if err := db.commitMu.LockContext(ctx); err != nil {
+		return err
+	}
 	defer db.commitMu.Unlock()
 	if err := db.check(); err != nil {
 		return err

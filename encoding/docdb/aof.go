@@ -56,7 +56,9 @@ func (db *DB) commitPending(ctx context.Context, pending map[string]map[string][
 			}
 		}
 	}
-	db.commitMu.Lock()
+	if err := db.commitMu.LockContext(ctx); err != nil {
+		return err
+	}
 	defer db.commitMu.Unlock()
 	if err := db.check(); err != nil {
 		return err

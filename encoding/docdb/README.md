@@ -360,3 +360,5 @@ DOCDB_BENCH=1 go test ./encoding/docdb -run '^TestStorageBenchmark$' -v -count=1
 Schema/索引迁移回滚、跨集合事务、写入故障、自定义 Codec、重放、快照和无效文件头校验。
 回归测试还覆盖 UTF-8 元数据、空值排序和大整数平均值。
 对比基线及测量限制见 [BENCHMARK.md](BENCHMARK.md)，不承诺未经测量的性能收益。
+
+带 context 的操作可以在等待数据库、集合或提交锁时响应取消。取消不能强制中断用户回调、文件 Write/Sync 或其他正在持锁执行的操作，因此截止时间不是整个操作耗时的硬上限。日志写入开始后，操作会等待写入和同步完成，并根据实际结果提交或报告错误。

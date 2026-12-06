@@ -17,7 +17,9 @@ func (c *Collection) read(ctx context.Context, fn func(*collectionState) error) 
 		}
 		return fn(c.tx.db.data[c.name])
 	}
-	c.db.mu.RLock()
+	if err := c.db.mu.RLockContext(ctx); err != nil {
+		return err
+	}
 	defer c.db.mu.RUnlock()
 	if err := ctx.Err(); err != nil {
 		return err
@@ -31,7 +33,9 @@ func (c *Collection) read(ctx context.Context, fn func(*collectionState) error) 
 	if s == nil {
 		return errors.New("docdb: collection not created")
 	}
-	s.mu.RLock()
+	if err := s.mu.RLockContext(ctx); err != nil {
+		return err
+	}
 	defer s.mu.RUnlock()
 	if err := ctx.Err(); err != nil {
 		return err
@@ -75,7 +79,9 @@ func (c *Collection) write(ctx context.Context, fn func(*collectionState, rowSet
 			db.autoCompact()
 		}
 	}()
-	db.mu.RLock()
+	if err := db.mu.RLockContext(ctx); err != nil {
+		return err
+	}
 	defer db.mu.RUnlock()
 	if db.closed {
 		return errors.New("docdb: closed")
@@ -86,7 +92,9 @@ func (c *Collection) write(ctx context.Context, fn func(*collectionState, rowSet
 	if s == nil {
 		return errors.New("docdb: collection not created")
 	}
-	s.mu.Lock()
+	if err := s.mu.LockContext(ctx); err != nil {
+		return err
+	}
 	defer s.mu.Unlock()
 	if err := ctx.Err(); err != nil {
 		return err

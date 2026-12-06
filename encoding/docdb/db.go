@@ -27,10 +27,10 @@ type Option func(*DB)
 func WithCompactionThreshold(v float64) Option { return func(db *DB) { db.threshold = v } }
 
 type DB struct {
-	mu         sync.RWMutex
+	mu         contextRWMutex
 	registryMu sync.RWMutex
-	createMu   sync.Mutex
-	commitMu   sync.Mutex
+	createMu   contextRWMutex
+	commitMu   contextRWMutex
 	operatorMu sync.RWMutex
 	operators  map[string]Operator
 	file       *os.File
@@ -261,7 +261,9 @@ func (db *DB) Begin(ctx context.Context) (*Tx, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	db.mu.Lock()
+	if err := db.mu.LockContext(ctx); err != nil {
+		return nil, err
+	}
 	if err := db.check(); err != nil {
 		db.mu.Unlock()
 		return nil, err
