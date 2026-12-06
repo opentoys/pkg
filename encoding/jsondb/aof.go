@@ -24,12 +24,8 @@ type aofBatch struct {
 	Indexes        map[string][]Index `json:"indexes,omitempty"`
 }
 
-func changes(old, next state, oldDefs, nextDefs map[string][]Index) aofBatch {
+func changes(old, next state) aofBatch {
 	var batch aofBatch
-	if !reflect.DeepEqual(oldDefs, nextDefs) {
-		batch.IndexesChanged = true
-		batch.Indexes = nextDefs
-	}
 	names := make([]string, 0, len(next))
 	for name := range next {
 		names = append(names, name)

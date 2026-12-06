@@ -192,7 +192,7 @@ func (tx *Tx) commit() error {
 			return err
 		}
 	}
-	batch := changes(oldLogical, newLogical, nil, nil)
+	batch := changes(oldLogical, newLogical)
 
 	if err := tx.ctx.Err(); err != nil {
 		return err

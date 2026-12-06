@@ -56,12 +56,10 @@ func (c *Collection) Find(ctx context.Context, filter Map) ([]Map, error) {
 		if e != nil {
 			return e
 		}
-		projection, ok := filter[OpSelect].(Select)
+		projection := o.Projection
 		include := false
-		if ok {
-			for _, visible := range projection {
-				include = include || visible
-			}
+		for _, visible := range projection {
+			include = include || visible
 		}
 		for _, doc := range result {
 			for field := range doc {

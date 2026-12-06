@@ -18,6 +18,7 @@ type sortField struct {
 }
 
 type findOptions struct {
+	Projection  Select
 	Sort        []sortField
 	Skip, Limit int
 }
@@ -137,6 +138,12 @@ func (matcher *matcher) matchValue(actual any, exists bool, v any, present bool)
 	for op, want := range ops {
 		var m bool
 		switch op {
+		case OpExists:
+			wantExists, ok := want.(bool)
+			if !ok {
+				return false, errors.New("jsondb: $exists requires a boolean")
+			}
+			m = exists == wantExists
 		case OpSize:
 			if conditions, ok := want.(map[string]any); ok {
 				if len(conditions) == 0 {
@@ -316,8 +323,22 @@ func findQuery(filter Map) (Map, findOptions, error) {
 	if v != nil {
 		q = v.(map[string]any)
 	}
-	delete(q, OpSelect)
 	var opts findOptions
+	if value, exists := q[OpSelect]; exists && value != nil {
+		fields, ok := value.(map[string]any)
+		if !ok {
+			return nil, opts, errors.New("jsondb: $select requires an object of booleans")
+		}
+		opts.Projection = make(Select, len(fields))
+		for field, value := range fields {
+			visible, ok := value.(bool)
+			if !ok {
+				return nil, opts, errors.New("jsondb: $select requires boolean values")
+			}
+			opts.Projection[field] = visible
+		}
+	}
+	delete(q, OpSelect)
 	for _, key := range []string{OpSkip, OpLimit} {
 		if value, ok := q[key]; ok {
 			n, ok := value.(float64)

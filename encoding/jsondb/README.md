@@ -188,7 +188,7 @@ fmt.Println(rows)
 
 ## 查询条件
 
-条件适用于 Find、Update、Delete 及聚合 `$match`。同一对象内条件取 AND；大小比较只支持同类型的数值或字符串。`OpExists` 仅预留，尚不支持 `$exists`。
+条件适用于 Find、Update、Delete 及聚合 `$match`。同一对象内条件取 AND；大小比较只支持同类型的数值或字符串。`{field: {"$exists": true}}` 匹配存在的字段（包括 null），false 匹配缺失字段；参数必须是布尔值。
 
 ```go
 filters := []jsondb.Map{
@@ -273,9 +273,9 @@ fmt.Println(rows)
 ```
 
 - 任意 true：仅保留 true 字段，_id 也不会自动保留。
-- 全部 false：排除这些字段；nil 或空 Select 返回全部字段。
+- 全部 false：排除这些字段；nil 或空 Select 返回全部字段。Select 与普通 Map 均可使用，非对象或非布尔字段值返回错误。
 - 布尔排序：true 升序、false 降序；优先使用数字避免歧义。
-- 当前 OpDesc=true、OpAsc=false，名称与实际方向相反。
+- OpDesc=false 表示降序，OpAsc=true 表示升序。
 - 多字段排序按字段名字典序确定优先级；最终同值按 _id 升序。
 - 混合投影时只保留 true 字段；不存在的字段忽略。
 

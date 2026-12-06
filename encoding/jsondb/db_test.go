@@ -294,11 +294,11 @@ func TestAutomaticCompaction(t *testing.T) {
 	// Write valid snapshots that put the log exactly at the size boundary.
 	small := state{"items": {"a": {"_id": "a", "n": float64(5)}}}
 	large := state{"items": {"a": {"_id": "a", "padding": ""}}}
-	smallRecord, err := aofRecord(changes(large, small, db.indexDefs, db.indexDefs))
+	smallRecord, err := aofRecord(changes(large, small))
 	if err != nil {
 		t.Fatal(err)
 	}
-	largeRecord, err := aofRecord(changes(mustDecodeState(t, db), large, db.indexDefs, db.indexDefs))
+	largeRecord, err := aofRecord(changes(mustDecodeState(t, db), large))
 	if err != nil {
 		t.Fatal(err)
 	}

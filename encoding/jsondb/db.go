@@ -90,7 +90,7 @@ func Open(path string, opts ...Option) (*DB, error) {
 		return nil, errors.New("jsondb: disk codec is required")
 	}
 
-	if db.threshold <= 0 || db.threshold >= 1 {
+	if !(db.threshold > 0 && db.threshold < 1) {
 		return nil, errors.New("jsondb: threshold must be in (0, 1)")
 	}
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0600)

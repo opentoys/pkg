@@ -62,7 +62,7 @@ func (c *Collection) updateIncremental(ctx context.Context, filter, update Map) 
 	if err != nil {
 		return 0, err
 	}
-	batch := changes(oldLogical, newLogical, nil, nil)
+	batch := changes(oldLogical, newLogical)
 	if err := ctx.Err(); err != nil {
 		return 0, err
 	}

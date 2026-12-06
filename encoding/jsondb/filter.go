@@ -15,7 +15,7 @@ const (
 	OpIn     = "$in"     // sql: in
 	OpNin    = "$nin"    // sql: not in
 	OpType   = "$type"   // {$type: "string"}
-	OpExists = "$exists" // {$exists: {filed1: true, filed2: false}} // 字段是否存在或不存在
+	OpExists = "$exists" // {field: {$exists: true}} // 字段是否存在或不存在
 	OpRegex  = "$regex"  // {$regex: "[0-1]{11}"}
 	OpSelect = "$select" // 字段投影
 
@@ -32,8 +32,8 @@ const (
 	OpNot = "$not"
 	OpNor = "$nor"
 
-	OpDesc  = true     // order desc
-	OpAsc   = false    // order asc
+	OpDesc  = false    // order desc
+	OpAsc   = true     // order asc
 	OpSort  = "$sort"  // { field1: true, field2: false }
 	OpSkip  = "$skip"  // {$skip:  10}
 	OpLimit = "$limit" // {$limit: 10}
