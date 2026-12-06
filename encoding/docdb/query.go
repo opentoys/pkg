@@ -2,6 +2,7 @@ package docdb
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"math/big"
@@ -311,7 +312,7 @@ func (matcher *matcher) match(d any, q Map) (bool, error) {
 	return result, nil
 }
 
-func filtered(c *collectionState, rows rowSet, filter Map, opts findOptions, operators map[string]Operator, useIndex bool) ([]string, error) {
+func filtered(ctx context.Context, c *collectionState, rows rowSet, filter Map, opts findOptions, operators map[string]Operator, useIndex bool) ([]string, error) {
 	if opts.Skip < 0 || opts.Limit < 0 {
 		return nil, errors.New("docdb: negative pagination")
 	}
@@ -330,11 +331,20 @@ func filtered(c *collectionState, rows rowSet, filter Map, opts findOptions, ope
 	out := []string{}
 	var candidates map[string]struct{}
 	if useIndex && len(operators) == 0 {
-		candidates = c.candidates(q)
+		candidates, err = c.candidates(ctx, q)
+		if err != nil {
+			return nil, err
+		}
 	}
 	visit := func(id string, row []byte) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		yes, err := m.match(rowView{c.layout, row}, q)
 		if err != nil {
+			return err
+		}
+		if err := ctx.Err(); err != nil {
 			return err
 		}
 		if yes {
@@ -353,8 +363,18 @@ func filtered(c *collectionState, rows rowSet, filter Map, opts findOptions, ope
 			}
 		}
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	var sortErr error
 	sort.Slice(out, func(i, j int) bool {
+		if sortErr != nil {
+			return false
+		}
+		if err := ctx.Err(); err != nil {
+			sortErr = err
+			return false
+		}
 		for _, f := range opts.Sort {
 			a, _, e := lookup(rowView{c.layout, rows.get(out[i])}, f.Field)
 			if e != nil {

@@ -1,6 +1,7 @@
 package docdb
 
 import (
+	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -244,9 +245,12 @@ func (c *collectionState) publish(pending map[string][]byte) {
 		}
 	}
 }
-func (c *collectionState) candidates(q Map) map[string]struct{} {
+func (c *collectionState) candidates(ctx context.Context, q Map) (map[string]struct{}, error) {
 	var out map[string]struct{}
 	for field, want := range q {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		idx := c.indexData.fields[field]
 		if idx == nil {
 			continue
@@ -256,6 +260,9 @@ func (c *collectionState) candidates(q Map) map[string]struct{} {
 			ops = Map{OpEq: want}
 		}
 		for op, arg := range ops {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
 			if op != OpEq && op != OpGt && op != OpGte && op != OpLt && op != OpLte {
 				continue
 			}
@@ -272,20 +279,40 @@ func (c *collectionState) candidates(q Map) map[string]struct{} {
 			key := indexKey(v)
 			hits := newBitmap()
 			if idx.tree != nil {
-				hits = idx.tree.lookup(op, key)
+				hits, err = idx.tree.lookupContext(ctx, op, key)
+				if err != nil {
+					return nil, err
+				}
 			} else if idx.hash != nil {
 				for n := range idx.hash[key] {
+					if err := ctx.Err(); err != nil {
+						return nil, err
+					}
 					hits.add(n)
 				}
 			} else if b := idx.values[key]; b != nil {
 				hits = b
 			}
 			ids := map[string]struct{}{}
-			hits.each(func(n uint32) { ids[c.indexData.ids[n]] = struct{}{} })
+			var cancel error
+			hits.each(func(n uint32) {
+				if cancel != nil {
+					return
+				}
+				if cancel = ctx.Err(); cancel == nil {
+					ids[c.indexData.ids[n]] = struct{}{}
+				}
+			})
+			if cancel != nil {
+				return nil, cancel
+			}
 			if out == nil {
 				out = ids
 			} else {
 				for id := range out {
+					if err := ctx.Err(); err != nil {
+						return nil, err
+					}
 					if _, has := ids[id]; !has {
 						delete(out, id)
 					}
@@ -293,5 +320,5 @@ func (c *collectionState) candidates(q Map) map[string]struct{} {
 			}
 		}
 	}
-	return out
+	return out, ctx.Err()
 }

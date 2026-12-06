@@ -238,7 +238,7 @@ indexes, err := users.Indexes(ctx)
 err = users.Index(ctx, docdb.Index{Op: docdb.Del, Field: "name"})
 ```
 
-Mod、Del 仅按 Field 定位。Mod 先构建替代索引，唯一值冲突时保留原索引。
+Mod、Del 仅按 Field 定位。索引变更复用现有行和未变更索引；Mod 先构建替代索引，唯一值冲突时保留原索引。
 缺失字段不进入索引；null 是一个实际索引值，唯一索引中最多允许一个 null。
 bytes 使用内容索引，数值键使用保留排序和精度的编码。
 简单字段条件使用候选集，其他条件回退到扫描；结果仍由过滤器检查。

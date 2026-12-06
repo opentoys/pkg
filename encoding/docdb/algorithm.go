@@ -2,6 +2,7 @@ package docdb
 
 import (
 	"cmp"
+	"context"
 	"math/bits"
 	"sort"
 )
@@ -167,6 +168,10 @@ func (s *skipList[T]) remove(key T, id uint32) {
 }
 
 func (s *skipList[T]) lookup(op string, value T) *bitmap {
+	out, _ := s.lookupContext(context.Background(), op, value)
+	return out
+}
+func (s *skipList[T]) lookupContext(ctx context.Context, op string, value T) (*bitmap, error) {
 	out := newBitmap()
 	cur := &s.head
 	if op == OpEq || op == OpGt || op == OpGte {
@@ -177,6 +182,9 @@ func (s *skipList[T]) lookup(op string, value T) *bitmap {
 		}
 	}
 	for n := cur.next[0]; n != nil; n = n.next[0] {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		order := cmp.Compare(n.key, value)
 		if (op == OpEq && order == 0) || (op == OpGt && order > 0) || (op == OpGte && order >= 0) || (op == OpLt && order < 0) || (op == OpLte && order <= 0) {
 			out.union(n.values)
@@ -185,5 +193,5 @@ func (s *skipList[T]) lookup(op string, value T) *bitmap {
 			break
 		}
 	}
-	return out
+	return out, ctx.Err()
 }

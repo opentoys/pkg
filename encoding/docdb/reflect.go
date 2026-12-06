@@ -180,7 +180,7 @@ func (q *Query) Find(ctx context.Context, dest any) error {
 			}
 		}
 		rows := q.collection.rows(c)
-		ids, err := filtered(c, rows, filter, opts, q.collection.operatorSnapshot(), q.collection.tx == nil)
+		ids, err := filtered(ctx, c, rows, filter, opts, q.collection.operatorSnapshot(), q.collection.tx == nil)
 		if err != nil {
 			return err
 		}

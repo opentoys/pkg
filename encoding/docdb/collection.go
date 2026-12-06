@@ -19,6 +19,9 @@ func (c *Collection) read(ctx context.Context, fn func(*collectionState) error) 
 	}
 	c.db.mu.RLock()
 	defer c.db.mu.RUnlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if c.db.closed {
 		return errors.New("docdb: closed")
 	}
@@ -168,7 +171,7 @@ func (c *Collection) Update(ctx context.Context, filter, update Map) (int, error
 			}
 		}
 
-		ids, err := filtered(s, rows, filter, findOptions{}, c.operatorSnapshot(), c.tx == nil)
+		ids, err := filtered(ctx, s, rows, filter, findOptions{}, c.operatorSnapshot(), c.tx == nil)
 		if err != nil {
 			return nil, err
 		}
@@ -191,7 +194,7 @@ func (c *Collection) Update(ctx context.Context, filter, update Map) (int, error
 func (c *Collection) Delete(ctx context.Context, filter Map) (int, error) {
 	n := 0
 	err := c.write(ctx, func(s *collectionState, rows rowSet) (map[string][]byte, error) {
-		ids, err := filtered(s, rows, filter, findOptions{}, c.operatorSnapshot(), c.tx == nil)
+		ids, err := filtered(ctx, s, rows, filter, findOptions{}, c.operatorSnapshot(), c.tx == nil)
 		if err != nil {
 			return nil, err
 		}

@@ -227,7 +227,7 @@ func (c *Collection) Aggregate(ctx context.Context, pipeline []Map) ([]Map, erro
 			}
 		}
 
-		ids, err := filtered(s, rows, nil, findOptions{}, c.operatorSnapshot(), c.tx == nil)
+		ids, err := filtered(ctx, s, rows, nil, findOptions{}, c.operatorSnapshot(), c.tx == nil)
 		if err != nil {
 			return err
 		}
@@ -260,6 +260,9 @@ func (c *Collection) Aggregate(ctx context.Context, pipeline []Map) ([]Map, erro
 				if yes {
 					result = append(result, id)
 				}
+			}
+			if err := ctx.Err(); err != nil {
+				return err
 			}
 			ids = result
 			stages = stages[1:]
@@ -333,6 +336,9 @@ func (c *Collection) Aggregate(ctx context.Context, pipeline []Map) ([]Map, erro
 					if yes {
 						out = append(out, d)
 					}
+				}
+				if err := ctx.Err(); err != nil {
+					return nil, err
 				}
 				docs = out
 			case OpGroup:

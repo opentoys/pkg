@@ -231,6 +231,40 @@ func changeDefinition(old *collectionState, change schemaChange) (*collectionSta
 		default:
 			return nil, errors.New("docdb: invalid index operation")
 		}
+		idx := &collectionIndexes{fields: make(map[string]*fieldIndex, len(old.indexData.fields)), ids: old.indexData.ids, numbers: old.indexData.numbers, free: old.indexData.free}
+		for field, index := range old.indexData.fields {
+			idx.fields[field] = index
+		}
+		delete(idx.fields, i.Field)
+		if i.Op != Del {
+			if old.layout.positions[i.Field] == 0 {
+				return nil, errors.New("docdb: unknown index field")
+			}
+			index := &fieldIndex{kind: i.Type}
+			switch i.Type {
+			case IndexHashTable:
+				index.hash = map[string]map[uint32]struct{}{}
+			case IndexSkipTable, IndexUnique:
+				index.tree = &skipList[string]{}
+			case IndexInvertedRoaring:
+				index.values = map[string]*bitmap{}
+			default:
+				return nil, errors.New("docdb: invalid index type")
+			}
+			single := &collectionState{layout: old.layout, indexData: &collectionIndexes{fields: map[string]*fieldIndex{i.Field: index}}}
+			for id, row := range old.rows {
+				value, has, err := old.layout.value(row, old.layout.positions[i.Field]-1)
+				if err != nil {
+					return nil, err
+				}
+				if has && i.Type == IndexUnique && index.tree.lookup(OpEq, indexKey(value)).count != 0 {
+					return nil, fmt.Errorf("docdb: duplicate unique field %q", i.Field)
+				}
+				single.indexRow(row, old.indexData.numbers[id], true)
+			}
+			idx.fields[i.Field] = index
+		}
+		return &collectionState{definition: d, layout: old.layout, rows: old.rows, indexData: idx}, nil
 	}
 	l, err := newLayout(fieldsOf(d))
 	if err != nil {
