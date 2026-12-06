@@ -16,7 +16,7 @@ import (
 
 func TestData(t *testing.T) {
 	ctx := context.Background()
-	db, e := Open("data.db", WithCodec("jsonzip", JsonZip{}))
+	db, e := openTestDB(filepath.Join(t.TempDir(), "data.db"), WithDiskCodec("jsonzip", JsonZip{}))
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -73,12 +73,12 @@ func TestData(t *testing.T) {
 func TestDatabaseIsolation(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()
-	a, err := Open(filepath.Join(dir, "a"))
+	a, err := openTestDB(filepath.Join(dir, "a"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer a.Close()
-	b, err := Open(filepath.Join(dir, "b"))
+	b, err := openTestDB(filepath.Join(dir, "b"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -100,7 +100,7 @@ func TestDatabaseIsolation(t *testing.T) {
 
 func TestCustomOperatorErrorsOnNonmatchingDocuments(t *testing.T) {
 	ctx := context.Background()
-	db, err := Open(filepath.Join(t.TempDir(), "db"))
+	db, err := openTestDB(filepath.Join(t.TempDir(), "db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -127,7 +127,7 @@ func TestCustomOperatorErrorsOnNonmatchingDocuments(t *testing.T) {
 func TestCRUDTransactionAndRecovery(t *testing.T) {
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "db")
-	db, e := Open(path)
+	db, e := openTestDB(path)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -192,7 +192,7 @@ func TestCRUDTransactionAndRecovery(t *testing.T) {
 	if e = db.Close(); e != nil {
 		t.Fatal(e)
 	}
-	db, e = Open(path)
+	db, e = openTestDB(path)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -210,7 +210,7 @@ func TestCRUDTransactionAndRecovery(t *testing.T) {
 func TestTailAndCorruption(t *testing.T) {
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "db")
-	db, e := Open(path, WithCompactionThreshold(0.99))
+	db, e := openTestDB(path, WithCompactionThreshold(0.99))
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -226,7 +226,7 @@ func TestTailAndCorruption(t *testing.T) {
 	if e = os.WriteFile(path, all[:len(all)-3], 0600); e != nil {
 		t.Fatal(e)
 	}
-	db, e = Open(path)
+	db, e = openTestDB(path)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -239,7 +239,7 @@ func TestTailAndCorruption(t *testing.T) {
 	if e = os.WriteFile(path, first, 0600); e != nil {
 		t.Fatal(e)
 	}
-	if db, e = Open(path); e == nil {
+	if db, e = openTestDB(path); e == nil {
 		db.Close()
 		t.Fatal("corruption accepted")
 	}
@@ -247,7 +247,7 @@ func TestTailAndCorruption(t *testing.T) {
 
 func TestWriteFailureAndAtomicUpdate(t *testing.T) {
 	ctx := context.Background()
-	db, e := Open(filepath.Join(t.TempDir(), "db"))
+	db, e := openTestDB(filepath.Join(t.TempDir(), "db"))
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -275,7 +275,7 @@ func TestWriteFailureAndAtomicUpdate(t *testing.T) {
 func TestAutomaticCompaction(t *testing.T) {
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "db")
-	db, err := Open(path)
+	db, err := openTestDB(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -298,7 +298,7 @@ func TestAutomaticCompaction(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	largeRecord, err := aofRecord(changes(db.data, large, db.indexDefs, db.indexDefs))
+	largeRecord, err := aofRecord(changes(mustDecodeState(t, db), large, db.indexDefs, db.indexDefs))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -321,7 +321,7 @@ func TestAutomaticCompaction(t *testing.T) {
 	if err = db.Close(); err != nil {
 		t.Fatal(err)
 	}
-	db, err = Open(path)
+	db, err = openTestDB(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -335,7 +335,7 @@ func TestAutomaticCompaction(t *testing.T) {
 func TestExplicitTransaction(t *testing.T) {
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "db")
-	db, err := Open(path)
+	db, err := openTestDB(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -387,7 +387,7 @@ func TestExplicitTransaction(t *testing.T) {
 	if err = db.Close(); err != nil {
 		t.Fatal(err)
 	}
-	db, err = Open(path)
+	db, err = openTestDB(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -402,7 +402,7 @@ func TestExplicitTransaction(t *testing.T) {
 
 func TestTransactionCallbackOwnsLifecycle(t *testing.T) {
 	ctx := context.Background()
-	db, err := Open(filepath.Join(t.TempDir(), "db"))
+	db, err := openTestDB(filepath.Join(t.TempDir(), "db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -428,7 +428,7 @@ func TestTransactionCallbackOwnsLifecycle(t *testing.T) {
 
 func TestFieldUpdates(t *testing.T) {
 	ctx := context.Background()
-	db, err := Open(filepath.Join(t.TempDir(), "db"))
+	db, err := openTestDB(filepath.Join(t.TempDir(), "db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -454,7 +454,7 @@ func TestFieldUpdates(t *testing.T) {
 
 func TestAggregatePipeline(t *testing.T) {
 	ctx := context.Background()
-	db, err := Open(filepath.Join(t.TempDir(), "db"))
+	db, err := openTestDB(filepath.Join(t.TempDir(), "db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -484,7 +484,7 @@ func TestAggregatePipeline(t *testing.T) {
 
 func TestNin(t *testing.T) {
 	ctx := context.Background()
-	db, err := Open(filepath.Join(t.TempDir(), "db"))
+	db, err := openTestDB(filepath.Join(t.TempDir(), "db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -508,7 +508,7 @@ func TestNin(t *testing.T) {
 
 func TestFindOperators(t *testing.T) {
 	ctx := context.Background()
-	db, err := Open(filepath.Join(t.TempDir(), "db"))
+	db, err := openTestDB(filepath.Join(t.TempDir(), "db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -541,7 +541,7 @@ func TestFindOperators(t *testing.T) {
 
 func TestFindProjection(t *testing.T) {
 	ctx := context.Background()
-	db, err := Open(filepath.Join(t.TempDir(), "db"))
+	db, err := openTestDB(filepath.Join(t.TempDir(), "db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -578,7 +578,7 @@ func TestFindProjection(t *testing.T) {
 
 func TestArrayOperators(t *testing.T) {
 	ctx := context.Background()
-	db, err := Open(filepath.Join(t.TempDir(), "db"))
+	db, err := openTestDB(filepath.Join(t.TempDir(), "db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -621,7 +621,7 @@ func TestArrayOperators(t *testing.T) {
 
 func TestCustomOperators(t *testing.T) {
 	ctx := context.Background()
-	db, err := Open(filepath.Join(t.TempDir(), "db"))
+	db, err := openTestDB(filepath.Join(t.TempDir(), "db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -711,4 +711,13 @@ func TestRegexCache(t *testing.T) {
 	if _, err := m.match(nil, Map{"name": Map{OpRegex: "["}}); err == nil {
 		t.Fatal("invalid regex accepted")
 	}
+}
+
+func mustDecodeState(t *testing.T, db *DB) state {
+	t.Helper()
+	s, err := db.decodeState(db.data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
 }

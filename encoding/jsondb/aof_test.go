@@ -14,7 +14,7 @@ import (
 func TestAOFIncrementalRecovery(t *testing.T) {
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "db")
-	db, err := Open(path)
+	db, err := openTestDB(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -69,7 +69,7 @@ func TestAOFIncrementalRecovery(t *testing.T) {
 	if err = db.Close(); err != nil {
 		t.Fatal(err)
 	}
-	db, err = Open(path)
+	db, err = openTestDB(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -87,7 +87,7 @@ func TestAOFIncrementalRecovery(t *testing.T) {
 func TestAOFTornTransaction(t *testing.T) {
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "db")
-	db, err := Open(path)
+	db, err := openTestDB(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -122,7 +122,7 @@ func TestAOFTornTransaction(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.Close()
-	db, err = Open(path)
+	db, err = openTestDB(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -143,7 +143,7 @@ func TestRejectLegacyRecordsWithoutChangingFile(t *testing.T) {
 			if err := os.WriteFile(path, original, 0600); err != nil {
 				t.Fatal(err)
 			}
-			if db, err := Open(path); err == nil {
+			if db, err := openTestDB(path); err == nil {
 				db.Close()
 				t.Fatal("legacy record accepted")
 			} else if !strings.Contains(err.Error(), "unsupported record version") {
@@ -158,7 +158,52 @@ func TestRejectLegacyRecordsWithoutChangingFile(t *testing.T) {
 }
 
 func aofRecord(batch aofBatch) ([]byte, error) {
-	return (&DB{}).customRecord(codecRecord{Batch: &batch})
+	return testRecordDB().customRecord(codecRecord{Batch: &batch})
 }
 
-func (db *DB) commit(s state) error { return db.commitIndexes(context.Background(), s, db.indexDefs) }
+func (db *DB) commit(s state) error {
+	b, err := db.encodeState(s)
+	if err != nil {
+		return err
+	}
+	tx, err := db.Begin(context.Background())
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if tx.active {
+			tx.Rollback()
+		}
+	}()
+	for name, docs := range db.data {
+		for id := range docs {
+			tx.stage(name, id, nil)
+		}
+	}
+	for name, docs := range b {
+		if tx.staged[name] == nil {
+			tx.staged[name] = map[string][]byte{}
+		}
+		for id, data := range docs {
+			tx.stage(name, id, data)
+		}
+	}
+	return tx.Commit()
+}
+
+func checkUniqueMaps(idx *collectionIndexes, name string, after, changed map[string]Map) error {
+	db := &DB{memCodec: JSONMemCodec{}}
+	b, err := db.encodeState(state{name: after})
+	if err != nil {
+		return err
+	}
+	values, err := db.indexDocuments(b[name], idx)
+	if err != nil {
+		return err
+	}
+	ids := idSet{}
+	for id := range changed {
+		ids[id] = struct{}{}
+	}
+	return checkUnique(idx, name, values, ids)
+}

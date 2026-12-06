@@ -7,7 +7,7 @@ import (
 )
 
 func main() {
-	db, e := jsondb.Open("data.db", jsondb.WithCompactionThreshold(.8))
+	db, e := jsondb.Open("data.db", jsondb.WithCompactionThreshold(.8), jsondb.WithMemCodec(jsondb.JSONMemCodec{}), jsondb.WithDiskCodec("jsonzip", jsondb.JsonZip{}))
 	if e != nil {
 		panic(e)
 	}

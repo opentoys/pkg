@@ -51,19 +51,6 @@ func (b *bitmap) add(n uint32) {
 	}
 }
 
-func (b *bitmap) contains(n uint32) bool {
-	c := b.chunks[uint16(n>>16)]
-	if c == nil {
-		return false
-	}
-	lo := uint16(n)
-	if c.words != nil {
-		return c.words[lo>>6]&(uint64(1)<<(lo&63)) != 0
-	}
-	p := sort.Search(len(c.array), func(i int) bool { return c.array[i] >= lo })
-	return p < len(c.array) && c.array[p] == lo
-}
-
 func (b *bitmap) remove(n uint32) {
 	hi, lo := uint16(n>>16), uint16(n)
 	c := b.chunks[hi]

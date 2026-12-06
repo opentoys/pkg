@@ -2,7 +2,6 @@ package jsondb
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -32,7 +31,7 @@ func (c *Collection) insertIncremental(ctx context.Context, docs []Map) error {
 	}
 	idx := db.indexData[c.name]
 	if idx == nil {
-		indexes, err := buildIndexes(state{c.name: map[string]Map{}}, map[string][]Index{c.name: db.indexDefs[c.name]})
+		indexes, err := db.buildByteIndexes(byteState{c.name: map[string][]byte{}}, map[string][]Index{c.name: db.indexDefs[c.name]})
 		if err != nil {
 			return err
 		}
@@ -41,7 +40,8 @@ func (c *Collection) insertIncremental(ctx context.Context, docs []Map) error {
 	if uint64(len(idx.ids))+uint64(len(docs))-uint64(min(len(idx.free), len(docs))) > uint64(math.MaxUint32)+1 {
 		return errors.New("jsondb: bitmap document IDs exhausted")
 	}
-	pending := make(map[string]Map, len(docs))
+	pending := make(map[string][]byte, len(docs))
+	logical := map[string]Map{}
 	batch := aofBatch{}
 	for _, doc := range docs {
 		d, key, err := normalizeDocument(doc)
@@ -55,10 +55,19 @@ func (c *Collection) insertIncremental(ctx context.Context, docs []Map) error {
 			return fmt.Errorf("jsondb: duplicate _id %q", key)
 		}
 
-		pending[key] = d
+		b, err := db.encodeDocument(d)
+		if err != nil {
+			return err
+		}
+		pending[key] = b
+		logical[key] = d
 		batch.Operations = append(batch.Operations, aofOperation{Collection: c.name, ID: key, Insert: d})
 	}
-	if err := checkUnique(idx, c.name, pending, nil); err != nil {
+	indexed, err := db.indexDocuments(pending, idx)
+	if err != nil {
+		return err
+	}
+	if err := checkUnique(idx, c.name, indexed, nil); err != nil {
 		return err
 	}
 	if err := ctx.Err(); err != nil {
@@ -69,31 +78,31 @@ func (c *Collection) insertIncremental(ctx context.Context, docs []Map) error {
 	if err != nil {
 		return err
 	}
-	live := estimatedLiveAfter(db.live, db.data, state{c.name: pending}, batch, db.indexDefs, db.indexDefs)
+	before := state{}
+	if db.data[c.name] != nil {
+		before[c.name] = map[string]Map{}
+	}
+	live := estimatedLiveAfter(db.live, before, state{c.name: logical}, batch, db.indexDefs, db.indexDefs)
 	if db.data[c.name] == nil {
-		db.data[c.name] = map[string]Map{}
+		db.data[c.name] = map[string][]byte{}
 	}
 	db.indexData[c.name] = idx
 	for _, op := range batch.Operations {
 		d := pending[op.ID]
 		number := idx.allocate(op.ID)
 		db.data[c.name][op.ID] = d
-		addIndexDocument(idx, d, number)
+		addIndexDocument(indexed[op.ID], number)
 	}
 	db.finishWrite(n, live)
 	return nil
 }
 
-func addIndexDocument(idx *collectionIndexes, d Map, number uint32) {
-	for field, list := range idx.fields {
-		value, exists := d[field]
-		if !exists {
-			continue
-		}
-		for _, index := range list {
+func addIndexDocument(values indexValues, number uint32) {
+	for _, field := range values {
+		value := field.value
+		for _, index := range field.indexes {
 			if index.unique != nil {
-				encoded, _ := json.Marshal(canonicalIndexValue(value))
-				index.unique.insert(string(encoded), number)
+				index.unique.insert(field.uniqueKey, number)
 			}
 			if !scalar(value) {
 				continue

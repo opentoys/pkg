@@ -7,7 +7,7 @@ import (
 	"strings"
 )
 
-func (c *Collection) read(ctx context.Context, fn func(state) error) error {
+func (c *Collection) read(ctx context.Context, fn func(byteState) error) error {
 	if ctx == nil {
 		return errors.New("jsondb: nil context")
 	}
@@ -47,33 +47,29 @@ func (c *Collection) Find(ctx context.Context, filter Map) ([]Map, error) {
 		return nil, err
 	}
 	var result []Map
-	err = c.read(ctx, func(s state) error {
-		indexes, e := c.indexesForState(s)
+	err = c.read(ctx, func(s byteState) error {
+		ids, e := c.database().filteredBytes(s, c.name, query, o, c.operatorSnapshot(), c.queryIndexes())
 		if e != nil {
 			return e
 		}
-		docs, e := filtered(s, c.name, query, o, c.operatorSnapshot(), indexes)
-		if e != nil {
-			return e
-		}
-		v, e := normalize(docs)
+		result, e = c.database().decodeDocuments(s[c.name], ids)
 		if e != nil {
 			return e
 		}
 		projection, ok := filter[OpSelect].(Select)
-		include := ok && len(projection) > 0
-		for _, d := range v.([]any) {
-			doc := d.(map[string]any)
+		include := false
+		if ok {
+			for _, visible := range projection {
+				include = include || visible
+			}
+		}
+		for _, doc := range result {
 			for field := range doc {
 				visible, specified := projection[field]
 				if (specified && !visible) || (include && !specified) {
 					delete(doc, field)
 				}
 			}
-			result = append(result, doc)
-		}
-		if result == nil {
-			result = []Map{}
 		}
 		return nil
 	})
@@ -121,42 +117,6 @@ func normalizeUpdate(update Map) (Map, error) {
 		}
 	}
 	return u, nil
-}
-
-func applyUpdate(d, u Map) error {
-	for k, x := range u {
-		if ops, ok := x.(map[string]any); ok {
-			if _, ok := ops[OpUnset]; ok {
-				delete(d, k)
-				continue
-			}
-			if v, ok := ops[OpSet]; ok {
-				d[k] = v
-				continue
-			}
-			v, inc := ops[OpInc]
-			if !inc {
-				v, inc = ops[OpDcr]
-				if inc {
-					v = -v.(float64)
-				}
-			}
-			if inc {
-				old := float64(0)
-				if current, ok := d[k]; ok {
-					var valid bool
-					old, valid = current.(float64)
-					if !valid {
-						return errors.New("jsondb: $inc target is not numeric")
-					}
-				}
-				d[k] = old + v.(float64)
-				continue
-			}
-		}
-		d[k] = x
-	}
-	return nil
 }
 
 func (c *Collection) Delete(ctx context.Context, filter Map) (int, error) {

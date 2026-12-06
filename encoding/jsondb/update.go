@@ -29,28 +29,40 @@ func (c *Collection) updateIncremental(ctx context.Context, filter, update Map) 
 		return 0, err
 	}
 	idx := db.indexData[c.name]
-	docs, err := filtered(db.data, c.name, filter, findOptions{}, c.operatorSnapshot(), idx)
+	ids, err := db.filteredBytes(db.data, c.name, filter, findOptions{}, c.operatorSnapshot(), idx)
 	if err != nil {
 		return 0, err
 	}
-	before := map[string]Map{}
-	after := map[string]Map{}
-	for _, doc := range docs {
-		id := doc[Id].(string)
-		copy := make(Map, len(doc))
-		for k, v := range doc {
-			copy[k] = v
-		}
-		if err = applyUpdate(copy, u); err != nil {
+	beforeBytes := map[string][]byte{}
+	afterBytes := map[string][]byte{}
+	for _, id := range ids {
+		b, err := db.updateBytes(db.data[c.name][id], u)
+		if err != nil {
 			return 0, err
 		}
-		before[id] = doc
-		after[id] = copy
+		beforeBytes[id] = db.data[c.name][id]
+		afterBytes[id] = b
 	}
-	if err := checkUnique(idx, c.name, after, after); err != nil {
+	before, err := db.indexDocuments(beforeBytes, idx)
+	if err != nil {
 		return 0, err
 	}
-	batch := changes(state{c.name: before}, state{c.name: after}, nil, nil)
+	after, err := db.indexDocuments(afterBytes, idx)
+	if err != nil {
+		return 0, err
+	}
+	if err = checkUnique(idx, c.name, after, byteIDs(afterBytes)); err != nil {
+		return 0, err
+	}
+	oldLogical, err := db.decodeState(byteState{c.name: beforeBytes})
+	if err != nil {
+		return 0, err
+	}
+	newLogical, err := db.decodeState(byteState{c.name: afterBytes})
+	if err != nil {
+		return 0, err
+	}
+	batch := changes(oldLogical, newLogical, nil, nil)
 	if err := ctx.Err(); err != nil {
 		return 0, err
 	}
@@ -59,18 +71,18 @@ func (c *Collection) updateIncremental(ctx context.Context, filter, update Map) 
 	if err != nil {
 		return 0, err
 	}
-	live := estimatedLiveAfter(db.live, state{c.name: before}, state{c.name: after}, batch, db.indexDefs, db.indexDefs)
+	live := estimatedLiveAfter(db.live, oldLogical, newLogical, batch, db.indexDefs, db.indexDefs)
 	for _, op := range batch.Operations {
 		old := before[op.ID]
 		number := idx.numbers[op.ID]
-		removeIndexDocument(idx, old, number)
+		removeIndexDocument(old, number)
 	}
 	for _, op := range batch.Operations {
 		d := after[op.ID]
 		number := idx.numbers[op.ID]
-		db.data[c.name][op.ID] = d
-		addIndexDocument(idx, d, number)
+		db.data[c.name][op.ID] = afterBytes[op.ID]
+		addIndexDocument(d, number)
 	}
 	db.finishWrite(n, live)
-	return len(docs), nil
+	return len(ids), nil
 }

@@ -10,7 +10,7 @@ import (
 func TestIncrementalInsertIndexesAndRollback(t *testing.T) {
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "db")
-	db, err := Open(path)
+	db, err := openTestDB(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -61,7 +61,7 @@ func TestIncrementalInsertIndexesAndRollback(t *testing.T) {
 	if err = db.Close(); err != nil {
 		t.Fatal(err)
 	}
-	db, err = Open(path)
+	db, err = openTestDB(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -75,7 +75,7 @@ func TestIncrementalInsertIndexesAndRollback(t *testing.T) {
 func TestIncrementalUpdateAndDelete(t *testing.T) {
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "db")
-	db, err := Open(path)
+	db, err := openTestDB(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -123,7 +123,7 @@ func TestIncrementalUpdateAndDelete(t *testing.T) {
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}
-	db, err = Open(path)
+	db, err = openTestDB(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -156,7 +156,7 @@ func TestIncrementalMutationWriteFailure(t *testing.T) {
 	for _, op := range []string{"update", "delete"} {
 		t.Run(op, func(t *testing.T) {
 			ctx := context.Background()
-			db, err := Open(filepath.Join(t.TempDir(), "db"))
+			db, err := openTestDB(filepath.Join(t.TempDir(), "db"))
 			if err != nil {
 				t.Fatal(err)
 			}

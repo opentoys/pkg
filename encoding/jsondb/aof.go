@@ -1,6 +1,7 @@
 package jsondb
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -80,32 +81,38 @@ func changes(old, next state, oldDefs, nextDefs map[string][]Index) aofBatch {
 	return batch
 }
 
-func applyBatch(s state, batch aofBatch) error {
+func (db *DB) applyByteBatch(batch aofBatch) error {
 	for _, op := range batch.Operations {
 		if op.Collection == "" {
 			return errors.New("jsondb: invalid AOF collection")
 		}
+		docs := db.data[op.Collection]
 		if op.ID == "" {
-			if op.Insert != nil || op.Delete || len(op.Set) != 0 || len(op.Unset) != 0 || s[op.Collection] != nil {
+			if op.Insert != nil || op.Delete || len(op.Set) != 0 || len(op.Unset) != 0 || docs != nil {
 				return errors.New("jsondb: invalid AOF collection creation")
 			}
-			s[op.Collection] = map[string]Map{}
+			db.data[op.Collection] = map[string][]byte{}
 			continue
 		}
 		if op.Insert != nil {
 			if op.Delete || len(op.Set) != 0 || len(op.Unset) != 0 || op.Insert[Id] != op.ID {
 				return errors.New("jsondb: invalid AOF insert")
 			}
-			if s[op.Collection] == nil {
-				s[op.Collection] = map[string]Map{}
-			}
-			if _, exists := s[op.Collection][op.ID]; exists {
+			if _, exists := docs[op.ID]; exists {
 				return errors.New("jsondb: duplicate AOF insert")
 			}
-			s[op.Collection][op.ID] = op.Insert
+			encoded, err := db.encodeDocument(op.Insert)
+			if err != nil {
+				return err
+			}
+			if docs == nil {
+				docs = map[string][]byte{}
+				db.data[op.Collection] = docs
+			}
+			docs[op.ID] = encoded
 			continue
 		}
-		d, exists := s[op.Collection][op.ID]
+		data, exists := docs[op.ID]
 		if !exists {
 			return fmt.Errorf("jsondb: AOF document %q missing", op.ID)
 		}
@@ -113,24 +120,38 @@ func applyBatch(s state, batch aofBatch) error {
 			if len(op.Set) != 0 || len(op.Unset) != 0 {
 				return errors.New("jsondb: invalid AOF delete")
 			}
-			delete(s[op.Collection], op.ID)
+			delete(docs, op.ID)
 			continue
 		}
 		if len(op.Set) == 0 && len(op.Unset) == 0 {
 			return errors.New("jsondb: empty AOF update")
 		}
-		for k, v := range op.Set {
-			if k == Id {
+		for key := range op.Set {
+			if key == Id {
 				return errors.New("jsondb: invalid AOF update")
 			}
-			d[k] = v
 		}
-		for _, k := range op.Unset {
-			if k == Id {
+		for _, key := range op.Unset {
+			if key == Id {
 				return errors.New("jsondb: invalid AOF update")
 			}
-			delete(d, k)
 		}
+		data = bytes.Clone(data)
+		for key, value := range op.Set {
+			next, err := db.memCodec.Set(data, key, value)
+			if err != nil {
+				return err
+			}
+			data = next
+		}
+		for _, key := range op.Unset {
+			next, err := db.memCodec.Delete(data, key)
+			if err != nil {
+				return err
+			}
+			data = next
+		}
+		docs[op.ID] = cloneDocumentBytes(data)
 	}
 	return nil
 }

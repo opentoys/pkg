@@ -56,12 +56,25 @@ func compare(a, b any) (int, bool) {
 	return 0, false
 }
 
+func compareJSONValues(a, b any) int {
+	if cmp, ok := compare(a, b); ok {
+		return cmp
+	}
+	x, _ := json.Marshal(a)
+	y, _ := json.Marshal(b)
+	return strings.Compare(string(x), string(y))
+}
+
 type matcher struct {
 	operators map[string]Operator
 	regexps   map[string]*regexp.Regexp
 }
 
 func (matcher *matcher) match(d Map, q Map) (bool, error) {
+	return matcher.matchFields(func(k string) (any, bool, error) { v, ok := d[k]; return v, ok, nil }, d != nil, q)
+}
+
+func (matcher *matcher) matchFields(get func(string) (any, bool, error), present bool, q Map) (bool, error) {
 	result := true
 	for k, v := range q {
 		if k == OpAnd || k == OpOr || k == OpNor {
@@ -75,7 +88,7 @@ func (matcher *matcher) match(d Map, q Map) (bool, error) {
 				if !ok {
 					return false, errors.New("jsondb: invalid logical filter")
 				}
-				m, e := matcher.match(d, sub)
+				m, e := matcher.matchFields(get, present, sub)
 				if e != nil {
 					return false, e
 				}
@@ -94,311 +107,204 @@ func (matcher *matcher) match(d Map, q Map) (bool, error) {
 		if strings.HasPrefix(k, Op) {
 			return false, fmt.Errorf("jsondb: unsupported operator %s", k)
 		}
-		actual, exists := d[k]
-		ops, ok := v.(map[string]any)
-		isOp := false
-		if ok {
-			for op := range ops {
-				if strings.HasPrefix(op, Op) {
-					isOp = true
-				}
-			}
+		actual, exists, err := get(k)
+		if err != nil {
+			return false, err
 		}
-		if !isOp {
-			result = result && exists && reflect.DeepEqual(actual, v)
-			continue
+		matched, err := matcher.matchValue(actual, exists, v, present)
+		if err != nil {
+			return false, err
 		}
-		for op, want := range ops {
-			var m bool
-			switch op {
-			case OpSize:
-				if conditions, ok := want.(map[string]any); ok {
-					if len(conditions) == 0 {
-						return false, errors.New("jsondb: $size requires a length or comparison")
-					}
-					for operator, value := range conditions {
-						n, ok := value.(float64)
-						if !ok || n < 0 || math.Trunc(n) != n {
-							return false, errors.New("jsondb: invalid $size length")
-						}
-						switch operator {
-						case OpEq, OpNe, OpGt, OpGte, OpLt, OpLte:
-						default:
-							return false, fmt.Errorf("jsondb: unsupported $size operator %s", operator)
-						}
-					}
-				} else if n, ok := want.(float64); !ok || n < 0 || math.Trunc(n) != n {
-					return false, errors.New("jsondb: invalid $size length")
-				}
-				array, ok := actual.([]any)
-				length := Map{}
-				if ok && exists {
-					length["value"] = float64(len(array))
-				}
-				matched, err := matcher.match(length, Map{"value": want})
-				if err != nil {
-					return false, err
-				}
-				m = ok && exists && matched
-			case OpInclude:
-				if _, err := matcher.match(nil, Map{"value": want}); err != nil {
-					return false, err
-				}
-				if array, ok := actual.([]any); ok && exists {
-					for _, value := range array {
-						matched, err := matcher.match(Map{"value": value}, Map{"value": want})
-						if err != nil {
-							return false, err
-						}
-						if matched {
-							m = true
-							break
-						}
-					}
-				}
-			case OpRegex:
-				pattern, ok := want.(string)
-				if !ok {
-					return false, errors.New("jsondb: $regex requires a string")
-				}
-				re := matcher.regexps[pattern]
-				if re == nil {
-					var err error
-					re, err = regexp.Compile(pattern)
-					if err != nil {
-						return false, fmt.Errorf("jsondb: invalid $regex: %w", err)
-					}
-					if matcher.regexps == nil {
-						matcher.regexps = make(map[string]*regexp.Regexp)
-					}
-					matcher.regexps[pattern] = re
-				}
-				str, ok := actual.(string)
-				m = exists && ok && re.MatchString(str)
-			case OpType:
-				typ, ok := want.(string)
-				if !ok {
-					return false, errors.New("jsondb: $type requires a string")
-				}
-				switch typ {
-				case "null":
-					m = actual == nil
-				case "string":
-					_, m = actual.(string)
-				case "number", "double":
-					_, m = actual.(float64)
-				case "bool", "boolean":
-					_, m = actual.(bool)
-				case "object":
-					_, m = actual.(map[string]any)
-				case "array":
-					_, m = actual.([]any)
-				default:
-					return false, fmt.Errorf("jsondb: unsupported $type %s", typ)
-				}
-				m = exists && m
-			case OpNot:
-				sub, ok := want.(map[string]any)
-				if !ok || len(sub) == 0 {
-					return false, errors.New("jsondb: $not requires an operator object")
-				}
-				for k := range sub {
-					if !strings.HasPrefix(k, Op) {
-						return false, errors.New("jsondb: $not requires an operator object")
-					}
-				}
-				matched, err := matcher.match(d, Map{k: sub})
-				if err != nil {
-					return false, err
-				}
-				m = !matched
-			case OpEq:
-				m = exists && reflect.DeepEqual(actual, want)
-			case OpNe:
-				m = !exists || !reflect.DeepEqual(actual, want)
-			case OpGt, OpGte, OpLt, OpLte:
-				c, ok := compare(actual, want)
-				if ok && exists {
-					switch op {
-					case OpGt:
-						m = c > 0
-					case OpGte:
-						m = c >= 0
-					case OpLt:
-						m = c < 0
-					case OpLte:
-						m = c <= 0
-					}
-				}
-			case OpIn, OpNin:
-				a, ok := want.([]any)
-				if !ok {
-					return false, fmt.Errorf("jsondb: %s requires an array", op)
-				}
-				for _, x := range a {
-					if exists && reflect.DeepEqual(actual, x) {
-						m = true
-					}
-				}
-				if op == OpNin {
-					m = !m
-				}
-			default:
-				fn, ok := matcher.operators[op]
-				if !ok {
-					return false, fmt.Errorf("jsondb: unsupported operator %s", op)
-				}
-				if d != nil {
-					valueCopy, err := normalize(actual)
-					if err != nil {
-						return false, err
-					}
-					operandCopy, err := normalize(want)
-					if err != nil {
-						return false, err
-					}
-					m, err = fn(valueCopy, exists, operandCopy)
-					if err != nil {
-						return false, err
-					}
-				}
-			}
-			result = result && m
-		}
+		result = result && matched
 	}
 	return result, nil
 }
 
-type resultHeap struct {
-	docs []Map
-	less func(Map, Map) bool
+func (matcher *matcher) matchValue(actual any, exists bool, v any, present bool) (bool, error) {
+	ops, ok := v.(map[string]any)
+	isOp := false
+	if ok {
+		for op := range ops {
+			if strings.HasPrefix(op, Op) {
+				isOp = true
+			}
+		}
+	}
+	if !isOp {
+		return exists && reflect.DeepEqual(actual, v), nil
+	}
+	result := true
+	for op, want := range ops {
+		var m bool
+		switch op {
+		case OpSize:
+			if conditions, ok := want.(map[string]any); ok {
+				if len(conditions) == 0 {
+					return false, errors.New("jsondb: $size requires a length or comparison")
+				}
+				for operator, value := range conditions {
+					n, ok := value.(float64)
+					if !ok || n < 0 || math.Trunc(n) != n {
+						return false, errors.New("jsondb: invalid $size length")
+					}
+					switch operator {
+					case OpEq, OpNe, OpGt, OpGte, OpLt, OpLte:
+					default:
+						return false, fmt.Errorf("jsondb: unsupported $size operator %s", operator)
+					}
+				}
+			} else if n, ok := want.(float64); !ok || n < 0 || math.Trunc(n) != n {
+				return false, errors.New("jsondb: invalid $size length")
+			}
+			array, ok := actual.([]any)
+			matched, err := matcher.matchValue(float64(len(array)), ok && exists, want, present)
+			if err != nil {
+				return false, err
+			}
+			m = ok && exists && matched
+		case OpInclude:
+			if _, err := matcher.matchValue(nil, false, want, false); err != nil {
+				return false, err
+			}
+			if array, ok := actual.([]any); ok && exists {
+				for _, value := range array {
+					matched, err := matcher.matchValue(value, true, want, true)
+					if err != nil {
+						return false, err
+					}
+					if matched {
+						m = true
+						break
+					}
+				}
+			}
+		case OpRegex:
+			pattern, ok := want.(string)
+			if !ok {
+				return false, errors.New("jsondb: $regex requires a string")
+			}
+			re := matcher.regexps[pattern]
+			if re == nil {
+				var err error
+				re, err = regexp.Compile(pattern)
+				if err != nil {
+					return false, fmt.Errorf("jsondb: invalid $regex: %w", err)
+				}
+				if matcher.regexps == nil {
+					matcher.regexps = make(map[string]*regexp.Regexp)
+				}
+				matcher.regexps[pattern] = re
+			}
+			str, ok := actual.(string)
+			m = exists && ok && re.MatchString(str)
+		case OpType:
+			typ, ok := want.(string)
+			if !ok {
+				return false, errors.New("jsondb: $type requires a string")
+			}
+			switch typ {
+			case "null":
+				m = actual == nil
+			case "string":
+				_, m = actual.(string)
+			case "number", "double":
+				_, m = actual.(float64)
+			case "bool", "boolean":
+				_, m = actual.(bool)
+			case "object":
+				_, m = actual.(map[string]any)
+			case "array":
+				_, m = actual.([]any)
+			default:
+				return false, fmt.Errorf("jsondb: unsupported $type %s", typ)
+			}
+			m = exists && m
+		case OpNot:
+			sub, ok := want.(map[string]any)
+			if !ok || len(sub) == 0 {
+				return false, errors.New("jsondb: $not requires an operator object")
+			}
+			for k := range sub {
+				if !strings.HasPrefix(k, Op) {
+					return false, errors.New("jsondb: $not requires an operator object")
+				}
+			}
+			matched, err := matcher.matchValue(actual, exists, sub, present)
+			if err != nil {
+				return false, err
+			}
+			m = !matched
+		case OpEq:
+			m = exists && reflect.DeepEqual(actual, want)
+		case OpNe:
+			m = !exists || !reflect.DeepEqual(actual, want)
+		case OpGt, OpGte, OpLt, OpLte:
+			c, ok := compare(actual, want)
+			if ok && exists {
+				switch op {
+				case OpGt:
+					m = c > 0
+				case OpGte:
+					m = c >= 0
+				case OpLt:
+					m = c < 0
+				case OpLte:
+					m = c <= 0
+				}
+			}
+		case OpIn, OpNin:
+			a, ok := want.([]any)
+			if !ok {
+				return false, fmt.Errorf("jsondb: %s requires an array", op)
+			}
+			for _, x := range a {
+				if exists && reflect.DeepEqual(actual, x) {
+					m = true
+				}
+			}
+			if op == OpNin {
+				m = !m
+			}
+		default:
+			fn, ok := matcher.operators[op]
+			if !ok {
+				return false, fmt.Errorf("jsondb: unsupported operator %s", op)
+			}
+			if present {
+				valueCopy, err := normalize(actual)
+				if err != nil {
+					return false, err
+				}
+				operandCopy, err := normalize(want)
+				if err != nil {
+					return false, err
+				}
+				matched, err := fn(valueCopy, exists, operandCopy)
+				m = matched
+				if err != nil {
+					return false, err
+				}
+			}
+		}
+		result = result && m
+	}
+	return result, nil
 }
 
-func (h resultHeap) Len() int           { return len(h.docs) }
-func (h resultHeap) Less(i, j int) bool { return h.less(h.docs[j], h.docs[i]) }
-func (h resultHeap) Swap(i, j int)      { h.docs[i], h.docs[j] = h.docs[j], h.docs[i] }
-func (h *resultHeap) Push(v any)        { h.docs = append(h.docs, v.(Map)) }
-func (h *resultHeap) Pop() any          { n := len(h.docs) - 1; v := h.docs[n]; h.docs = h.docs[:n]; return v }
+type resultHeap[T any] struct {
+	docs []T
+	less func(T, T) bool
+}
 
-func filtered(s state, name string, filter Map, opts findOptions, operators map[string]Operator, indexes *collectionIndexes) ([]Map, error) {
-	if opts.Skip < 0 || opts.Limit < 0 {
-		return nil, errors.New("jsondb: negative pagination")
-	}
-	v, e := normalize(filter)
-	if e != nil {
-		return nil, e
-	}
-	q := Map{}
-	if v != nil {
-		var ok bool
-		q, ok = v.(map[string]any)
-		if !ok {
-			return nil, errors.New("jsondb: invalid filter")
-		}
-	}
-	matcher := matcher{operators: operators}
-	if _, e = matcher.match(nil, q); e != nil {
-		return nil, e
-	}
-	for _, s := range opts.Sort {
-		if s.Field == "" {
-			return nil, errors.New("jsondb: empty sort field")
-		}
-	}
-	out := []Map{}
-	docs := s[name]
-	less := func(a, b Map) bool {
-		for _, field := range opts.Sort {
-			x, y := a[field.Field], b[field.Field]
-			c, ok := compare(x, y)
-			if !ok {
-				xb, _ := json.Marshal(x)
-				yb, _ := json.Marshal(y)
-				c = strings.Compare(string(xb), string(yb))
-			}
-			if c != 0 {
-				if field.Desc {
-					return c > 0
-				}
-				return c < 0
-			}
-		}
-		return a[Id].(string) < b[Id].(string)
-	}
-	// Mixed types can make the existing comparison non-transitive.
-	useHeap := opts.Limit > 0 && opts.Skip <= math.MaxInt-opts.Limit && opts.Skip+opts.Limit < len(docs)/2
-	if useHeap {
-		for _, field := range opts.Sort {
-			kind := ""
-			for _, d := range docs {
-				var k string
-				switch d[field.Field].(type) {
-				case float64:
-					k = "number"
-				case string:
-					k = "string"
-				default:
-					k = "other"
-				}
-				if kind != "" && kind != k {
-					useHeap = false
-					break
-				}
-				kind = k
-			}
-			if !useHeap {
-				break
-			}
-		}
-	}
-	h := &resultHeap{less: less}
-	keep := opts.Skip + opts.Limit
-	var ids idSet
-	if len(operators) == 0 {
-		ids = candidates(indexes, q)
-	}
-	visit := func(d Map) error {
-		ok, e := matcher.match(d, q)
-		if e != nil {
-			return e
-		}
-		if ok {
-			if !useHeap {
-				out = append(out, d)
-			} else if h.Len() < keep {
-				heap.Push(h, d)
-			} else if less(d, h.docs[0]) {
-				h.docs[0] = d
-				heap.Fix(h, 0)
-			}
-		}
-		return nil
-	}
-	if ids == nil {
-		for _, d := range docs {
-			if e := visit(d); e != nil {
-				return nil, e
-			}
-		}
-	} else {
-		for id := range ids {
-			if e := visit(docs[id]); e != nil {
-				return nil, e
-			}
-		}
-	}
-	if useHeap {
-		out = h.docs
-	}
-	sort.Slice(out, func(i, j int) bool { return less(out[i], out[j]) })
-	if opts.Skip >= len(out) {
-		return []Map{}, nil
-	}
-	out = out[opts.Skip:]
-	if opts.Limit > 0 && len(out) > opts.Limit {
-		out = out[:opts.Limit]
-	}
-	return out, nil
+func (h resultHeap[T]) Len() int           { return len(h.docs) }
+func (h resultHeap[T]) Less(i, j int) bool { return h.less(h.docs[j], h.docs[i]) }
+func (h resultHeap[T]) Swap(i, j int)      { h.docs[i], h.docs[j] = h.docs[j], h.docs[i] }
+func (h *resultHeap[T]) Push(v any)        { h.docs = append(h.docs, v.(T)) }
+func (h *resultHeap[T]) Pop() any {
+	n := len(h.docs) - 1
+	v := h.docs[n]
+	h.docs = h.docs[:n]
+	return v
 }
 
 func findQuery(filter Map) (Map, findOptions, error) {
@@ -410,6 +316,7 @@ func findQuery(filter Map) (Map, findOptions, error) {
 	if v != nil {
 		q = v.(map[string]any)
 	}
+	delete(q, OpSelect)
 	var opts findOptions
 	for _, key := range []string{OpSkip, OpLimit} {
 		if value, ok := q[key]; ok {
@@ -456,4 +363,21 @@ func findQuery(filter Map) (Map, findOptions, error) {
 		delete(q, OpSort)
 	}
 	return q, opts, nil
+}
+
+func sortQueryValues[T any](values []T, keep int, bounded bool, less func(T, T) bool) []T {
+	if bounded {
+		h := &resultHeap[T]{less: less}
+		for _, value := range values {
+			if h.Len() < keep {
+				heap.Push(h, value)
+			} else if less(value, h.docs[0]) {
+				h.docs[0] = value
+				heap.Fix(h, 0)
+			}
+		}
+		values = h.docs
+	}
+	sort.Slice(values, func(i, j int) bool { return less(values[i], values[j]) })
+	return values
 }

@@ -8,13 +8,14 @@ import (
 	"math/rand"
 	"path/filepath"
 	"reflect"
+	"sort"
 	"testing"
 )
 
 func TestIndexQueriesAndRecovery(t *testing.T) {
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "db")
-	db, err := Open(path)
+	db, err := openTestDB(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -62,7 +63,7 @@ func TestIndexQueriesAndRecovery(t *testing.T) {
 	if err = db.Close(); err != nil {
 		t.Fatal(err)
 	}
-	db, err = Open(path)
+	db, err = openTestDB(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -89,7 +90,7 @@ func TestIndexQueriesAndRecovery(t *testing.T) {
 
 func TestIndexTransactions(t *testing.T) {
 	ctx := context.Background()
-	db, err := Open(filepath.Join(t.TempDir(), "db"))
+	db, err := openTestDB(filepath.Join(t.TempDir(), "db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -218,12 +219,12 @@ func TestGenericSkipList(t *testing.T) {
 func TestIndexIsolationAndFailedCommit(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()
-	a, err := Open(filepath.Join(dir, "a"))
+	a, err := openTestDB(filepath.Join(dir, "a"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer a.Close()
-	b, err := Open(filepath.Join(dir, "b"))
+	b, err := openTestDB(filepath.Join(dir, "b"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -256,7 +257,7 @@ func TestIndexIsolationAndFailedCommit(t *testing.T) {
 
 func TestIndexAggregateAndOperators(t *testing.T) {
 	ctx := context.Background()
-	db, err := Open(filepath.Join(t.TempDir(), "db"))
+	db, err := openTestDB(filepath.Join(t.TempDir(), "db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -293,7 +294,7 @@ func BenchmarkIndexFind(b *testing.B) {
 			for _, mod := range []int{10, 1000} {
 				b.Run(fmt.Sprintf("n=%d/%s/one-in-%d", size, typ, mod), func(b *testing.B) {
 					ctx := context.Background()
-					db, err := Open(filepath.Join(b.TempDir(), "db"))
+					db, err := openTestDB(filepath.Join(b.TempDir(), "db"))
 					if err != nil {
 						b.Fatal(err)
 					}
@@ -327,7 +328,7 @@ func BenchmarkIndexBuildAndWrite(b *testing.B) {
 	for _, typ := range []string{"scan", IndexHashTable, IndexSkipTable, IndexInvertedRoaring} {
 		b.Run(typ, func(b *testing.B) {
 			ctx := context.Background()
-			db, err := Open(filepath.Join(b.TempDir(), "db"))
+			db, err := openTestDB(filepath.Join(b.TempDir(), "db"))
 			if err != nil {
 				b.Fatal(err)
 			}
@@ -362,7 +363,7 @@ func BenchmarkIndexBuildAndWrite(b *testing.B) {
 
 func TestIndexedCrossCollectionTransaction(t *testing.T) {
 	ctx := context.Background()
-	db, err := Open(filepath.Join(t.TempDir(), "db"))
+	db, err := openTestDB(filepath.Join(t.TempDir(), "db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -407,7 +408,7 @@ func BenchmarkIndexedWrite(b *testing.B) {
 	for _, typ := range []string{"scan", IndexHashTable, IndexSkipTable, IndexInvertedRoaring} {
 		b.Run(typ, func(b *testing.B) {
 			ctx := context.Background()
-			db, err := Open(filepath.Join(b.TempDir(), "db"))
+			db, err := openTestDB(filepath.Join(b.TempDir(), "db"))
 			if err != nil {
 				b.Fatal(err)
 			}
@@ -446,11 +447,16 @@ func BenchmarkIndexBuild(b *testing.B) {
 					docs[id] = Map{"_id": id, "n": float64(i % 100)}
 				}
 				s := state{"x": docs}
+				db := &DB{memCodec: JSONMemCodec{}}
+				stored, err := db.encodeState(s)
+				if err != nil {
+					b.Fatal(err)
+				}
 				defs := map[string][]Index{"x": {{Field: "n", Type: typ}}}
 				b.ReportAllocs()
 				b.ResetTimer()
 				for i := 0; i < b.N; i++ {
-					if _, err := buildIndexes(s, defs); err != nil {
+					if _, err := db.buildByteIndexes(stored, defs); err != nil {
 						b.Fatal(err)
 					}
 				}
@@ -476,7 +482,12 @@ func TestRandomIndexedQueriesMatchScan(t *testing.T) {
 	}
 	s := state{"x": docs}
 	defs := map[string][]Index{"x": {{"a", IndexHashTable}, {"a", IndexSkipTable}, {"b", IndexInvertedRoaring}, {"b", IndexSkipTable}}}
-	indexes, err := buildIndexes(s, defs)
+	db := &DB{memCodec: JSONMemCodec{}}
+	stored, err := db.encodeState(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	indexes, err := db.buildByteIndexes(stored, defs)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -492,11 +503,11 @@ func TestRandomIndexedQueriesMatchScan(t *testing.T) {
 			value = []any{value, values[rng.Intn(len(values))]}
 		}
 		q := Map{field: Map{op: value}}
-		want, err := filtered(s, "x", q, findOptions{}, nil, nil)
+		want, err := referenceQuery(s, "x", q, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
-		got, err := filtered(s, "x", q, findOptions{}, nil, indexes["x"])
+		got, err := db.filteredBytes(stored, "x", q, findOptions{}, nil, indexes["x"])
 		if err != nil || !reflect.DeepEqual(want, got) {
 			t.Fatalf("query %v: got %v want %v err %v", q, got, want, err)
 		}
@@ -506,7 +517,7 @@ func TestRandomIndexedQueriesMatchScan(t *testing.T) {
 func TestDefaultIDSkipIndex(t *testing.T) {
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "db")
-	db, err := Open(path)
+	db, err := openTestDB(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -559,7 +570,7 @@ func TestDefaultIDSkipIndex(t *testing.T) {
 	if err = db.Close(); err != nil {
 		t.Fatal(err)
 	}
-	db, err = Open(path)
+	db, err = openTestDB(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -571,7 +582,7 @@ func TestDefaultIDSkipIndex(t *testing.T) {
 func TestUniqueIndex(t *testing.T) {
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "db")
-	db, err := Open(path)
+	db, err := openTestDB(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -640,7 +651,7 @@ func TestUniqueIndex(t *testing.T) {
 	if err = db.Close(); err != nil {
 		t.Fatal(err)
 	}
-	db, err = Open(path)
+	db, err = openTestDB(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -659,7 +670,7 @@ func TestUniqueIndex(t *testing.T) {
 
 func TestUniqueIndexNumericEquality(t *testing.T) {
 	ctx := context.Background()
-	db, err := Open(filepath.Join(t.TempDir(), "db"))
+	db, err := openTestDB(filepath.Join(t.TempDir(), "db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -681,18 +692,31 @@ func TestUniqueIndexNumericEquality(t *testing.T) {
 }
 
 func TestIndexCommitCanceledBeforeWrite(t *testing.T) {
-	db, err := Open(filepath.Join(t.TempDir(), "db"))
+	db, err := openTestDB(filepath.Join(t.TempDir(), "db"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer db.Close()
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	err = db.commitIndexes(ctx, db.data, map[string][]Index{"c": {{Field: "v", Type: IndexUnique}}})
+	err = db.commitIndexes(ctx, map[string][]Index{"c": {{Field: "v", Type: IndexUnique}}})
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("got %v, want context canceled", err)
 	}
 	if len(db.indexDefs) != 0 || db.total != 0 || db.failed {
 		t.Fatal("canceled commit changed database")
 	}
+}
+
+func (b *bitmap) contains(n uint32) bool {
+	c := b.chunks[uint16(n>>16)]
+	if c == nil {
+		return false
+	}
+	lo := uint16(n)
+	if c.words != nil {
+		return c.words[lo>>6]&(uint64(1)<<(lo&63)) != 0
+	}
+	p := sort.Search(len(c.array), func(i int) bool { return c.array[i] >= lo })
+	return p < len(c.array) && c.array[p] == lo
 }

@@ -11,7 +11,7 @@ import (
 
 func TestAggregateOptimizedPaths(t *testing.T) {
 	ctx := context.Background()
-	db, err := Open(filepath.Join(t.TempDir(), "db"))
+	db, err := openTestDB(filepath.Join(t.TempDir(), "db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -69,7 +69,7 @@ func TestAggregateOptimizedPaths(t *testing.T) {
 
 func BenchmarkAggregateOptimized(b *testing.B) {
 	ctx := context.Background()
-	db, err := Open(filepath.Join(b.TempDir(), "db"))
+	db, err := openTestDB(filepath.Join(b.TempDir(), "db"))
 	if err != nil {
 		b.Fatal(err)
 	}

@@ -54,6 +54,8 @@ func (c *Collection) Aggregate(ctx context.Context, pipeline []Map) ([]Map, erro
 		}
 	}
 	var docs []Map
+	var source map[string][]byte
+	var ids []string
 	if len(stages) > 0 {
 		if stage, ok := stages[0].(map[string]any); ok && len(stage) == 1 {
 			if spec, ok := stage[OpGroup].(map[string]any); ok {
@@ -63,7 +65,19 @@ func (c *Collection) Aggregate(ctx context.Context, pipeline []Map) ([]Map, erro
 		}
 	}
 	if docs == nil && err == nil {
-		docs, err = c.Find(ctx, first)
+		err = c.read(ctx, func(s byteState) error {
+			var err error
+			ids, err = c.database().filteredBytes(s, c.name, first, findOptions{}, matcher.operators, c.queryIndexes())
+			if err != nil {
+				return err
+			}
+			// Committed and staged bytes are immutable, so references preserve the pipeline snapshot.
+			source = make(map[string][]byte, len(ids))
+			for _, id := range ids {
+				source[id] = s[c.name][id]
+			}
+			return nil
+		})
 	}
 	if err != nil {
 		return nil, err
@@ -86,6 +100,20 @@ func (c *Collection) Aggregate(ctx context.Context, pipeline []Map) ([]Map, erro
 				if _, err := matcher.match(nil, filter); err != nil {
 					return nil, err
 				}
+				if source != nil {
+					matchedIDs := make([]string, 0, len(ids))
+					for _, id := range ids {
+						yes, err := matcher.matchFields(func(field string) (any, bool, error) { return c.database().memCodec.Get(source[id], field) }, true, filter)
+						if err != nil {
+							return nil, err
+						}
+						if yes {
+							matchedIDs = append(matchedIDs, id)
+						}
+					}
+					ids = matchedIDs
+					continue
+				}
 				result := make([]Map, 0, len(docs))
 				for _, doc := range docs {
 					yes, err := matcher.match(doc, filter)
@@ -102,6 +130,21 @@ func (c *Collection) Aggregate(ctx context.Context, pipeline []Map) ([]Map, erro
 				if !ok {
 					return nil, errors.New("jsondb: $group requires an object")
 				}
+				if source != nil {
+					docs, err = aggregateGroupFields(len(ids), func(i int, field string) (any, error) {
+						value, _, err := c.database().memCodec.Get(source[ids[i]], field)
+						return value, err
+					}, spec)
+					if err != nil {
+						return nil, err
+					}
+					docs, err = isolateDocuments(docs)
+					if err != nil {
+						return nil, err
+					}
+					source = nil
+					continue
+				}
 				docs, err = aggregateGroup(docs, spec)
 				if err != nil {
 					return nil, err
@@ -116,14 +159,33 @@ func (c *Collection) Aggregate(ctx context.Context, pipeline []Map) ([]Map, erro
 					if field == "" || !ok || (n != 1 && n != -1) {
 						return nil, errors.New("jsondb: invalid $sort")
 					}
-					sort.SliceStable(docs, func(i, j int) bool {
-						a, b := docs[i][field], docs[j][field]
-						cmp, ok := compare(a, b)
-						if !ok {
-							x, _ := json.Marshal(a)
-							y, _ := json.Marshal(b)
-							cmp = strings.Compare(string(x), string(y))
+					if source != nil {
+						type row struct {
+							id    string
+							value any
 						}
+						rows := make([]row, len(ids))
+						for i, id := range ids {
+							value, _, err := c.database().memCodec.Get(source[id], field)
+							if err != nil {
+								return nil, err
+							}
+							rows[i] = row{id: id, value: value}
+						}
+						sort.SliceStable(rows, func(i, j int) bool {
+							cmp := compareJSONValues(rows[i].value, rows[j].value)
+							if n < 0 {
+								return cmp > 0
+							}
+							return cmp < 0
+						})
+						for i := range rows {
+							ids[i] = rows[i].id
+						}
+						continue
+					}
+					sort.SliceStable(docs, func(i, j int) bool {
+						cmp := compareJSONValues(docs[i][field], docs[j][field])
 						if n < 0 {
 							return cmp > 0
 						}
@@ -136,9 +198,16 @@ func (c *Collection) Aggregate(ctx context.Context, pipeline []Map) ([]Map, erro
 					return nil, fmt.Errorf("jsondb: invalid %s", op)
 				}
 				count := int(n)
-				if count > len(docs) {
-					count = len(docs)
+				if source != nil {
+					count = min(count, len(ids))
+					if op == OpSkip {
+						ids = ids[count:]
+					} else {
+						ids = ids[:count]
+					}
+					continue
 				}
+				count = min(count, len(docs))
 				if op == OpSkip {
 					docs = docs[count:]
 				} else {
@@ -149,12 +218,15 @@ func (c *Collection) Aggregate(ctx context.Context, pipeline []Map) ([]Map, erro
 			}
 		}
 	}
+	if source != nil {
+		return c.database().decodeDocuments(source, ids)
+	}
 	return docs, nil
 }
 
 func (c *Collection) aggregateGroupSource(ctx context.Context, filter, spec Map, operators map[string]Operator) ([]Map, error) {
 	var out []Map
-	err := c.read(ctx, func(s state) error {
+	err := c.read(ctx, func(s byteState) error {
 		if filter == nil {
 			if name, ok := countOnly(spec); ok {
 				if err := ctx.Err(); err != nil {
@@ -167,30 +239,22 @@ func (c *Collection) aggregateGroupSource(ctx context.Context, filter, spec Map,
 				return nil
 			}
 		}
-		indexes, err := c.indexesForState(s)
-		if err != nil {
-			return err
-		}
-		docs, err := filtered(s, c.name, filter, findOptions{}, operators, indexes)
+		ids, err := c.database().filteredBytes(s, c.name, filter, findOptions{}, operators, c.queryIndexes())
 		if err != nil {
 			return err
 		}
 		if err = ctx.Err(); err != nil {
 			return err
 		}
-		out, err = aggregateGroup(docs, spec)
+		out, err = aggregateGroupFields(len(ids), func(i int, field string) (any, error) {
+			value, _, err := c.database().memCodec.Get(s[c.name][ids[i]], field)
+			return value, err
+		}, spec)
 		if err != nil {
 			return err
 		}
-		copy, err := normalize(out)
-		if err != nil {
-			return err
-		}
-		out = make([]Map, 0, len(out))
-		for _, doc := range copy.([]any) {
-			out = append(out, doc.(map[string]any))
-		}
-		return nil
+		out, err = isolateDocuments(out)
+		return err
 	})
 	return out, err
 }
@@ -230,6 +294,10 @@ type accumulator struct {
 }
 
 func aggregateGroup(docs []Map, spec Map) ([]Map, error) {
+	return aggregateGroupFields(len(docs), func(i int, field string) (any, error) { return docs[i][field], nil }, spec)
+}
+
+func aggregateGroupFields(count int, get func(int, string) (any, error), spec Map) ([]Map, error) {
 	id, ok := spec[Id]
 	if !ok {
 		return nil, errors.New("jsondb: $group requires _id")
@@ -279,10 +347,14 @@ func aggregateGroup(docs []Map, spec Map) ([]Map, error) {
 	}
 	groups := map[string]*groupState{}
 	keys := []string{}
-	for _, d := range docs {
+	for i := 0; i < count; i++ {
 		var keyValue any
+		var err error
 		if field, ok := id.(string); ok {
-			keyValue = d[field[1:]]
+			keyValue, err = get(i, field[1:])
+			if err != nil {
+				return nil, err
+			}
 		}
 		b, err := json.Marshal(keyValue)
 		if err != nil {
@@ -303,7 +375,10 @@ func aggregateGroup(docs []Map, spec Map) ([]Map, error) {
 			}
 			v := a.expression
 			if field, ok := v.(string); ok {
-				v = d[field[1:]]
+				v, err = get(i, field[1:])
+				if err != nil {
+					return nil, err
+				}
 			}
 			if v == nil {
 				continue

@@ -1,0 +1,30 @@
+goos: darwin
+goarch: amd64
+pkg: github.com/opentoys/pkg/encoding/jsondb
+cpu: Intel(R) Core(TM) i7-8850H CPU @ 2.60GHz
+BenchmarkRetainedDocuments-12    	       1	 225846379 ns/op	       914.1 retained-B/doc
+PASS
+goos: darwin
+goarch: amd64
+pkg: github.com/opentoys/pkg/encoding/jsondb
+cpu: Intel(R) Core(TM) i7-8850H CPU @ 2.60GHz
+BenchmarkRetainedDocuments-12    	       1	 195604942 ns/op	       914.0 retained-B/doc
+PASS
+goos: darwin
+goarch: amd64
+pkg: github.com/opentoys/pkg/encoding/jsondb
+cpu: Intel(R) Core(TM) i7-8850H CPU @ 2.60GHz
+BenchmarkRetainedDocuments-12    	       1	 212202080 ns/op	       914.1 retained-B/doc
+PASS
+goos: darwin
+goarch: amd64
+pkg: github.com/opentoys/pkg/encoding/jsondb
+cpu: Intel(R) Core(TM) i7-8850H CPU @ 2.60GHz
+BenchmarkRetainedDocuments-12    	       1	 201336838 ns/op	       913.5 retained-B/doc
+PASS
+goos: darwin
+goarch: amd64
+pkg: github.com/opentoys/pkg/encoding/jsondb
+cpu: Intel(R) Core(TM) i7-8850H CPU @ 2.60GHz
+BenchmarkRetainedDocuments-12    	       1	 205740976 ns/op	       914.0 retained-B/doc
+PASS

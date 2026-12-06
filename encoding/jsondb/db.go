@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"encoding/binary"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"hash/crc32"
@@ -17,6 +18,8 @@ import (
 
 type Select = map[string]bool
 type Map = map[string]any
+
+// state is the logical record/snapshot shape; committed documents use byteState.
 type state map[string]map[string]Map
 type Option func(*DB)
 
@@ -34,10 +37,11 @@ type DB struct {
 		Sync() error
 	}
 	path           string
-	data           state
+	data           byteState
 	indexDefs      map[string][]Index
 	indexData      map[string]*collectionIndexes
-	codecs         map[string]Codec
+	memCodec       MemCodec
+	codecs         map[string]DiskCodec
 	codecName      string
 	codecErr       error
 	threshold      float64
@@ -47,7 +51,7 @@ type DB struct {
 
 type Tx struct {
 	db      *DB
-	staged  map[string]map[string]Map
+	staged  byteState
 	ctx     context.Context
 	active  bool
 	managed bool
@@ -64,17 +68,28 @@ const minCompactionSize = 32 << 20
 
 type snapshot struct {
 	Data    state              `json:"data"`
-	Indexes map[string][]Index `json:"indexes"`
+	Indexes map[string][]Index `json:"indexes,omitempty"`
 }
 
+// Open requires WithMemCodec and WithDiskCodec before accessing the database file.
 func Open(path string, opts ...Option) (*DB, error) {
-	db := &DB{path: path, data: state{}, threshold: 0.5}
+	db := &DB{path: path, data: byteState{}, threshold: 0.5}
 	for _, opt := range opts {
+		if opt == nil {
+			return nil, errors.New("jsondb: nil option")
+		}
 		opt(db)
 	}
 	if db.codecErr != nil {
 		return nil, db.codecErr
 	}
+	if nilCodec(db.memCodec) {
+		return nil, errors.New("jsondb: memory codec is required")
+	}
+	if db.codecName == "" || nilCodec(db.codecs[db.codecName]) {
+		return nil, errors.New("jsondb: disk codec is required")
+	}
+
 	if db.threshold <= 0 || db.threshold >= 1 {
 		return nil, errors.New("jsondb: threshold must be in (0, 1)")
 	}
@@ -87,7 +102,7 @@ func Open(path string, opts ...Option) (*DB, error) {
 		f.Close()
 		return nil, err
 	}
-	db.indexData, err = buildIndexes(db.data, db.indexDefs)
+	db.indexData, err = db.buildByteIndexes(db.data, db.indexDefs)
 	if err != nil {
 		f.Close()
 		return nil, err
@@ -149,7 +164,11 @@ func (db *DB) replay() error {
 					}
 				}
 			}
-			db.data, db.indexDefs = record.Snapshot.Data, record.Snapshot.Indexes
+			db.data, err = db.encodeState(record.Snapshot.Data)
+			if err != nil {
+				return err
+			}
+			db.indexDefs = record.Snapshot.Indexes
 		} else {
 			if err = db.replayBatch(*record.Batch); err != nil {
 				return err
@@ -177,7 +196,7 @@ func (db *DB) replayBatch(batch aofBatch) error {
 			return errors.New("jsondb: codec returned invalid document values")
 		}
 	}
-	return applyBatch(db.data, batch)
+	return db.applyByteBatch(batch)
 }
 
 func validateState(s state) error {
@@ -214,29 +233,33 @@ func (db *DB) measureLive() error {
 		db.live = 0
 		return nil
 	}
-	b, err := (&DB{}).customRecord(codecRecord{Snapshot: &snapshot{Data: db.data, Indexes: db.indexDefs}})
+	logical, err := db.decodeState(db.data)
 	if err != nil {
 		return err
 	}
-	db.live = int64(len(b))
+	// Compaction accounting estimates a logical JSON snapshot, independent of disk encoding.
+	b, err := json.Marshal(codecRecord{Snapshot: &snapshot{Data: logical, Indexes: db.indexDefs}})
+	if err != nil {
+		return err
+	}
+	db.live = int64(headerSize + 1 + len("json") + len(b))
 	if db.live > db.total {
 		db.live = db.total
 	}
 	return nil
 }
 
-func (db *DB) commitIndexes(ctx context.Context, s state, defs map[string][]Index) error {
-	indexes, err := buildIndexes(s, defs)
+func (db *DB) commitIndexes(ctx context.Context, defs map[string][]Index) error {
+	indexes, err := db.buildByteIndexes(db.data, defs)
 	if err != nil {
 		return err
 	}
-	batch := changes(db.data, s, db.indexDefs, defs)
+	batch := aofBatch{IndexesChanged: true, Indexes: defs}
 	n, err := db.appendBatch(ctx, batch)
 	if err != nil {
 		return err
 	}
-	live := estimatedLiveAfter(db.live, db.data, s, batch, db.indexDefs, defs)
-	db.data = s
+	live := estimatedLiveAfter(db.live, nil, nil, batch, db.indexDefs, defs)
 	db.indexDefs = defs
 	db.indexData = indexes
 	db.finishWrite(n, live)
@@ -274,7 +297,7 @@ func (db *DB) Begin(ctx context.Context) (*Tx, error) {
 		db.mu.Unlock()
 		return nil, err
 	}
-	return &Tx{db: db, staged: map[string]map[string]Map{}, ctx: ctx, active: true}, nil
+	return &Tx{db: db, staged: byteState{}, ctx: ctx, active: true}, nil
 }
 
 // Commit persists all transaction changes and releases the database lock.
@@ -352,7 +375,7 @@ func (db *DB) Compact() error {
 }
 
 func (db *DB) compact() error {
-	b, err := db.customRecord(codecRecord{Snapshot: &snapshot{Data: db.data, Indexes: db.indexDefs}})
+	b, err := db.snapshotRecord()
 	if err != nil {
 		return err
 	}

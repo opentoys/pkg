@@ -10,13 +10,12 @@ import (
 	"hash/crc32"
 	"io"
 	"math"
-	"reflect"
 )
 
 // JsonZip compresses JSON records larger than 8 KiB.
 type JsonZip struct{}
 
-func (s JsonZip) Marshal(v any) (buf []byte, e error) {
+func (s JsonZip) Encode(v any) (buf []byte, e error) {
 	buf, e = json.Marshal(v)
 	if e != nil {
 		return
@@ -36,7 +35,7 @@ func (s JsonZip) Marshal(v any) (buf []byte, e error) {
 	return bs.Bytes(), nil
 }
 
-func (s JsonZip) Unmarshal(data []byte, v any) (e error) {
+func (s JsonZip) Decode(data []byte, v any) (e error) {
 	if len(data) == 0 {
 		return errors.New("jsondb: empty JsonZip record")
 	}
@@ -58,47 +57,34 @@ func (s JsonZip) Unmarshal(data []byte, v any) (e error) {
 	return json.Unmarshal(buf, v)
 }
 
-// Codec serializes database records. Implementations must preserve the JSON
+// DiskCodec serializes database records. Implementations must preserve the JSON
 // data model, including float64 numbers and map[string]any objects.
-type Codec interface {
-	Marshal(any) ([]byte, error)
-	Unmarshal([]byte, any) error
+type DiskCodec interface {
+	Encode(any) ([]byte, error)
+	Decode([]byte, any) error
 }
 
-// WithCodec registers and selects a named codec for new AOF and compacted records.
-// Supply the same codec on every subsequent Open that needs to read its records.
-func WithCodec(name string, codec Codec) Option {
-	return func(db *DB) { registerCodec(db, name, codec); db.codecName = name }
-}
-
-// WithCodecDecoder registers a codec for reading records without selecting it for writes.
-func WithCodecDecoder(name string, codec Codec) Option {
-	return func(db *DB) { registerCodec(db, name, codec) }
-}
-func registerCodec(db *DB, name string, codec Codec) {
-	if db.codecErr != nil {
-		return
-	}
-	if name == "" || len(name) > 255 || name == "json" || codec == nil {
-		db.codecErr = errors.New("jsondb: invalid codec")
-		return
-	}
-	value := reflect.ValueOf(codec)
-	switch value.Kind() {
-	case reflect.Chan, reflect.Func, reflect.Interface, reflect.Map, reflect.Pointer, reflect.Slice:
-		if value.IsNil() {
+// WithDiskCodec registers and selects a named codec for new AOF and compacted records.
+// Register every codec needed to read existing records; the last option selects the writer.
+func WithDiskCodec(name string, codec DiskCodec) Option {
+	return func(db *DB) {
+		if db.codecErr != nil {
+			return
+		}
+		if name == "" || len(name) > 255 || nilCodec(codec) {
 			db.codecErr = errors.New("jsondb: invalid codec")
 			return
 		}
+		if db.codecs == nil {
+			db.codecs = map[string]DiskCodec{}
+		}
+		if _, ok := db.codecs[name]; ok {
+			db.codecErr = fmt.Errorf("jsondb: duplicate codec %q", name)
+			return
+		}
+		db.codecs[name] = codec
+		db.codecName = name
 	}
-	if db.codecs == nil {
-		db.codecs = map[string]Codec{}
-	}
-	if _, ok := db.codecs[name]; ok {
-		db.codecErr = fmt.Errorf("jsondb: duplicate codec %q", name)
-		return
-	}
-	db.codecs[name] = codec
 }
 
 func validCodecValue(v any) bool {
@@ -129,20 +115,17 @@ func validCodecValue(v any) bool {
 var magicV5 = [4]byte{'J', 'D', 'B', 4}
 
 type codecRecord struct {
-	Batch    *aofBatch
-	Snapshot *snapshot
+	Batch    *aofBatch `json:"Batch,omitempty"`
+	Snapshot *snapshot `json:"Snapshot,omitempty"`
 }
 
 func (db *DB) customRecord(record codecRecord) ([]byte, error) {
 	name := db.codecName
-	var encoded []byte
-	var err error
-	if name == "" {
-		name = "json"
-		encoded, err = json.Marshal(record)
-	} else {
-		encoded, err = db.codecs[name].Marshal(record)
+	codec, ok := db.codecs[name]
+	if !ok || name == "" || nilCodec(codec) {
+		return nil, errors.New("jsondb: disk codec is required")
 	}
+	encoded, err := codec.Encode(record)
 	if err != nil {
 		return nil, fmt.Errorf("jsondb: codec %q encode: %w", db.codecName, err)
 	}
@@ -164,10 +147,8 @@ func (db *DB) decodeRecord(payload []byte) (codecRecord, error) {
 	}
 	name := string(payload[1 : 1+int(payload[0])])
 	var err error
-	if name == "json" {
-		err = json.Unmarshal(payload[1+int(payload[0]):], &record)
-	} else if codec, ok := db.codecs[name]; ok {
-		err = codec.Unmarshal(payload[1+int(payload[0]):], &record)
+	if codec, ok := db.codecs[name]; ok {
+		err = codec.Decode(payload[1+int(payload[0]):], &record)
 	} else {
 		return record, fmt.Errorf("jsondb: codec %q not registered", name)
 	}

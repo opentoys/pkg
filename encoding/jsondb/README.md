@@ -1,308 +1,505 @@
 # jsondb
 
-完整接口和示例请参阅 [API 参考](API.md)。
+单文件嵌入式文档库，只依赖 Go 标准库。每个文件只能由一个 DB 实例或进程打开，没有文件锁。[性能实测](BENCHMARKS.md)。
 
-单文件、嵌入式 JSON 文档数据库，仅依赖 Go 标准库。每个数据库文件只能由一个进程或一个 `DB` 实例打开；库不提供文件锁。
+- [快速开始](#快速开始)
+- [配置与 Codec](#配置与-codec)
+- [插入与读取](#插入与读取)
+- [查询条件](#查询条件)
+- [排序分页与投影](#排序分页与投影)
+- [更新与删除](#更新与删除)
+- [索引](#索引)
+- [自定义操作符](#自定义操作符)
+- [聚合](#聚合)
+- [事务](#事务)
+- [落盘回放与压实](#落盘回放与压实)
 
-```go
-db, err := jsondb.Open("data.jdb", jsondb.WithCompactionThreshold(0.5))
-if err != nil { /* handle error */ }
-defer db.Close()
-
-ctx := context.Background()
-users := db.Collection("users")
-err = users.Insert(ctx, jsondb.Map{"_id": "alice", "age": 20})
-n, err := users.Update(ctx,
-    jsondb.Map{"age": jsondb.Map{"$gte": 18}},
-    jsondb.Map{"age": jsondb.Map{"$inc": 1}, "active": true})
-
-rows, err := users.Find(ctx, jsondb.Map{
-    jsondb.OpSort: jsondb.Map{"age": false},
-    jsondb.OpSkip: 0, jsondb.OpLimit: 10,
-})
-
-groups, err := users.Aggregate(ctx, []jsondb.Map{
-    {"$group": jsondb.Map{"_id": "$team", "count": jsondb.Map{"$sum": 1}}},
-})
-
-err = db.Transaction(ctx, func(tx *jsondb.Tx) error {
-    return tx.Collection("audit").Insert(ctx, jsondb.Map{"event": "updated"})
-})
-```
-
-以下示例除特别说明外都假设已创建 `ctx`、`db` 和 `users`，并省略部分错误处理。`Insert` 支持多个文档，`Update` 和 `Delete` 返回匹配文档数，默认处理全部匹配项。`_id` 必须是非空字符串，缺省时自动生成；生成的 ID 不会写回传入的 map。输入和返回值都经过 JSON 深拷贝，数字以 `float64` 表示。集合在第一次成功插入时创建。空过滤器匹配所有文档，`Limit: 0` 表示无限制；排序字段相同时以 `_id` 升序排序。
-
-## 数据库和集合
-
-### 打开、配置和关闭
+## 快速开始
 
 ```go
-ctx := context.Background()
-db, err := jsondb.Open("data.jdb", jsondb.WithCompactionThreshold(0.5))
-if err != nil {
-    return err
-}
-defer db.Close()
+package main
 
-users := db.Collection("users")
-```
+import (
+    "context"
+    "fmt"
+    "log"
 
-`WithCompactionThreshold` 可省略，默认值为 `0.5`，有效范围为 `(0, 1)`。自动压实只在文件大于 32 MiB 且估算的失效记录比例达到阈值时触发。`Collection` 获取集合句柄，首次成功插入时才创建集合；`Close` 关闭数据库文件。关闭错误可通过显式调用 `err := db.Close()` 检查。
+    "github.com/opentoys/pkg/encoding/jsondb"
+)
 
-### 自定义存储编码器
-
-默认使用 JSON。可以实现 `Codec` 接口，并在打开数据库时注册和选用：
-
-```go
-type Codec interface {
-    Marshal(any) ([]byte, error)
-    Unmarshal([]byte, any) error
+func main() {
+    if err := run(); err != nil {
+        log.Fatal(err)
+    }
 }
 
-db, err := jsondb.Open("data.jdb", jsondb.WithCodec("my-codec-v1", codec))
+func run() error {
+    db, err := jsondb.Open("data.jdb",
+        jsondb.WithMemCodec(jsondb.JSONMemCodec{}),
+        jsondb.WithDiskCodec("jsonzip", jsondb.JsonZip{}),
+    )
+    if err != nil {
+        return err
+    }
+    defer db.Close()
+
+    ctx := context.Background()
+    users := db.Collection("users")
+    if err := users.Insert(ctx,
+        jsondb.Map{"_id": "alice", "name": "Alice", "age": 20},
+        jsondb.Map{"_id": "bob", "name": "Bob", "age": 25},
+    ); err != nil {
+        return err
+    }
+
+    rows, err := users.Find(ctx, jsondb.Map{
+        "age": jsondb.Map{"$gte": 18},
+        "$sort": jsondb.Map{"age": -1},
+        "$select": jsondb.Select{"name": true, "age": true},
+    })
+    if err != nil {
+        return err
+    }
+    fmt.Println(rows)
+    return nil
+}
 ```
 
-名称会写入每条记录，重开时必须通过 `WithCodec` 或 `WithCodecDecoder` 注册相同名称的解码器；未注册时打开失败，不会将该记录当成损坏尾部截断。`WithCodecDecoder` 只注册读取能力，不改变新写入的编码方式，可用于切换编码器时读取旧记录。压实快照使用当前选中的编码器；未选择编码器时使用 JSON。名称 `json` 保留，重复名称无效。
+完整示例用于新文件；重复运行会遇到相同 `_id`。后续片段位于返回 `error` 的函数内，已创建 `ctx`、`db`、`users`；按需导入 `fmt`、`strings`。所有 context 参数均不可为 nil。
 
-编码器需要正确往返库传入的记录结构，并保留文档的 JSON 数据模型：对象为 `map[string]any`、数组为 `[]any`、数字为 `float64`，其他值为字符串、布尔值或 `nil`。解码返回其他文档值类型会使打开失败。使用 gob 时，接口值中的 `map[string]any` 和 `[]any` 等具体类型需要事先注册。自定义编码器的压实比例仍按 JSON 快照大小估算，因此只是近似值。
+## 配置与 Codec
 
-### 插入文档
+两层 Codec 均须显式配置；缺项、nil、typed nil 在访问文件前报错。MemCodec 的 bytes 可以是任意格式，引擎不按 JSON 解析它。
+
+```mermaid
+flowchart LR
+    API["CRUD Map"] -->|"MemCodec.Encode"| MEM["集合 / _id → 不透明 bytes"]
+    MEM -->|"MemCodec.Get"| FIELD["逻辑字段值"]
+    MEM -->|"MemCodec.Decode"| OUT["结果 Map / 逻辑记录"]
+    OUT -->|"DiskCodec.Encode"| AOF["AOF / 快照"]
+    AOF -->|"DiskCodec.Decode"| RECORD["逻辑记录"]
+    RECORD -->|"MemCodec.Encode / Set / Delete"| MEM
+```
 
 ```go
-err := users.Insert(ctx,
-    jsondb.Map{"_id": "alice", "name": "Alice", "age": 20},
-    jsondb.Map{"_id": "bob", "name": "Bob", "age": 25},
+var mem jsondb.MemCodec = jsondb.JSONMemCodec{}
+var disk jsondb.DiskCodec = jsondb.JsonZip{}
+db, err := jsondb.Open("data.jdb",
+    jsondb.WithMemCodec(mem),
+    jsondb.WithDiskCodec("jsonzip", disk),
+    jsondb.WithCompactionThreshold(0.5), // 可省略，有效范围 (0, 1)
 )
 if err != nil {
     return err
 }
+defer db.Close()
+
+plain, err := jsondb.Open("plain.jdb",
+    jsondb.WithMemCodec(jsondb.JSONMemCodec{}),
+    jsondb.WithDiskCodec("json", jsondb.JSONMemCodec{}),
+)
+if err != nil {
+    return err
+}
+defer plain.Close()
 ```
 
-`Insert` 接受一个或多个文档，同一批次原子提交。`_id` 必须是非空字符串，缺省时自动生成，不会写回传入的 map；主键冲突会使整个批次失败。
+- 两层独立选择；同一文件重开时可以更换 MemCodec。
+- 纯 JSON 落盘：显式复用 JSONMemCodec 的 Encode / Decode。
 
-### 查询文档
+自定义实现遵循以下接口。JSONMemCodec 用标准库 Encode/Decode、GJson 读取字段、SJson 修改字段；JsonZip 在逻辑记录的 JSON 超过 8 KiB 时使用 gzip。
 
 ```go
-rows, err := users.Find(ctx, jsondb.Map{"age": jsondb.Map{jsondb.OpGte: 18}})
+type MemCodec interface {
+    Encode(v any) ([]byte, error)
+    Decode(data []byte, v any) error
+    Get(data []byte, key string) (value any, exists bool, err error)
+    Set(data []byte, key string, value any) ([]byte, error)
+    Delete(data []byte, key string) ([]byte, error)
+}
+
+type DiskCodec interface {
+    Encode(v any) ([]byte, error)
+    Decode(data []byte, v any) error
+}
+```
+
+- 逻辑值：float64、string、bool、nil、[]any、map[string]any。
+- key 是顶层字面键，"a.b"、"*"、"?"、"#" 均没有路径语义。
+- Get 的 exists 必须区分字段缺失与 null；真实错误不能当作缺失。
+- Get / Decode 只读，支持并发读取；返回的字段值可能被引擎借用。
+- Set / Delete 可以原地修改输入，返回切片是修改后的权威结果。
+- 删除缺失字段成功且内容不变；空 bytes 也是合法文档表示。
+- 引擎修改前复制 bytes；调用结束后 Codec 不得继续修改相关切片。
+- Codec 的错误传给调用方；结果和自定义操作符参数保持数据隔离。
+
+名称写入每条磁盘记录，长度为 1–255 字节且不可重复注册；编码内容改变须换新名称。多次 `WithDiskCodec` 会注册全部名称，最后一项用于新写入和压实。`json` 也没有隐式解码器。
+
+```go
+db, err := jsondb.Open("legacy.jdb",
+    jsondb.WithMemCodec(jsondb.JSONMemCodec{}),
+    jsondb.WithDiskCodec("json", jsondb.JSONMemCodec{}),
+    jsondb.WithDiskCodec("jsonzip", jsondb.JsonZip{}),
+)
+if err != nil {
+    return err
+}
+defer db.Close()
+```
+
+- 读取历史 JSON 记录，新记录和压实快照改用 JsonZip。
+- 旧 Codec 接口迁移：Marshal / Unmarshal → Encode / Decode。
+- 旧 WithCodec 迁移为 WithDiskCodec；读写注册统一使用该选项。
+- 每次 Open 还必须补齐 WithMemCodec。
+- 编码内容未变可沿用原名称；历史记录封装和版本字节未改变。
+
+## 插入与读取
+
+`Map`、`Select` 分别是 `map[string]any`、`map[string]bool` 的别名。输入和输出保持隔离，数字以 `float64` 表示；集合在首次成功插入时创建。
+
+```go
+err := users.Insert(ctx,
+    jsondb.Map{"_id": "carol", "name": "Carol", "age": 30},
+    jsondb.Map{"name": "Generated ID", "age": 18},
+)
+if err != nil {
+    return err
+}
+
+rows, err := users.Find(ctx, nil)
 if err != nil {
     return err
 }
 for _, row := range rows {
-    fmt.Println(row)
+    fmt.Println(row["_id"], row["age"])
 }
-```
 
-OpSelect 参数控制字段投影；传入 `nil` 返回全部字段。结果为 JSON 深拷贝，修改结果不会修改数据库。
-
-### 更新文档
-
-```go
-count, err := users.Update(ctx, jsondb.Map{"_id": "alice"}, jsondb.Map{
-    "age": jsondb.Map{jsondb.OpInc: 1},
-    "active": true,
-})
+rows, err = users.Find(ctx, jsondb.Map{"profile.name": "Alice"})
 if err != nil {
     return err
 }
-fmt.Println("updated:", count)
+fmt.Println(rows)
 ```
 
-`Update` 对所有匹配文档执行更新，返回匹配数量；批量更新原子提交。
+- 一批文档原子插入；_id 缺省时自动生成，不写回调用方 Map。
+- 手动指定的 _id 必须是非空字符串，重复会使整批失败。
+- nil 或空过滤器匹配全部文档；未指定排序时按 _id 升序。
+- 字段名始终是字面键；不把点号解释为路径。
 
-### 删除文档
+## 查询条件
+
+条件适用于 Find、Update、Delete 及聚合 `$match`。同一对象内条件取 AND；大小比较只支持同类型的数值或字符串。`OpExists` 仅预留，尚不支持 `$exists`。
 
 ```go
-count, err := users.Delete(ctx, jsondb.Map{"active": false})
-if err != nil {
-    return err
+filters := []jsondb.Map{
+    {"status": "active"},                                  // 直接相等
+    {"age": jsondb.Map{"$eq": 18}},
+    {"status": jsondb.Map{"$ne": "disabled"}},              // 也匹配字段缺失
+    {"age": jsondb.Map{"$gt": 18, "$lt": 65}},
+    {"age": jsondb.Map{"$gte": 18, "$lte": 65}},
+    {"role": jsondb.Map{"$in": []any{"admin", "editor"}}},
+    {"role": jsondb.Map{"$nin": []any{"blocked"}}},         // 也匹配字段缺失
+    {"name": jsondb.Map{"$regex": "^A"}},
+    {"age": jsondb.Map{"$not": jsondb.Map{"$gte": 18}}},
+    {"$and": []jsondb.Map{{"active": true}, {"age": jsondb.Map{"$gte": 18}}}},
+    {"$or": []jsondb.Map{{"role": "admin"}, {"active": true}}},
+    {"$nor": []jsondb.Map{{"role": "blocked"}, {"active": false}}},
+    {"tags": jsondb.Map{"$size": 2}},
+    {"tags": jsondb.Map{"$size": jsondb.Map{"$gt": 1, "$lte": 5}}},
+    {"tags": jsondb.Map{"$include": "go"}},
+    {"tags": jsondb.Map{"$include": jsondb.Map{"$regex": "^go"}}},
+    {"optional": jsondb.Map{"$type": "null"}},               // 存在且为 null
+    {"name": jsondb.Map{"$type": "string"}},
+    {"age": jsondb.Map{"$type": "number"}},                 // 或 double
+    {"active": jsondb.Map{"$type": "bool"}},                // 或 boolean
+    {"profile": jsondb.Map{"$type": "object"}},
+    {"tags": jsondb.Map{"$type": "array"}},
 }
-fmt.Println("deleted:", count)
-```
-
-`Delete` 删除所有匹配文档并返回数量；空过滤器会匹配集合内所有文档，批量删除原子提交。
-
-### 手动压实
-
-```go
-if err := db.Compact(); err != nil {
-    return err
+for _, filter := range filters {
+    rows, err := users.Find(ctx, filter)
+    if err != nil {
+        return err
+    }
+    fmt.Println(rows)
 }
 ```
 
-`Compact` 将当前状态写入新文件并替换旧日志；压实期间会阻塞数据库操作。
+- $and / $or / $nor 的数组不能为空。
+- $in / $nin 比较完整值，不会自动遍历字段中的数组。
+- $size 接受非负整数或上述数值比较；$include 检查数组元素。
+- $size / $include 遇到缺失字段或非数组字段时不匹配。
 
-### 二级索引
+## 排序分页与投影
 
-```go
-err := users.CreateIndex(ctx, "age", jsondb.IndexSkipTable)
-err = users.CreateIndex(ctx, "email", jsondb.IndexUnique)
-indexes, err := users.Indexes(ctx)
-err = users.DropIndex(ctx, "age", jsondb.IndexSkipTable)
+Find 的选项放在过滤 Map 中。优先筛选，再排序和分页，最后投影；只对最终选中的文档解码。
+
+```mermaid
+flowchart LR
+    START["索引候选 ID / 扫描 ID"] --> MATCH["Get 字段并匹配"]
+    MATCH --> SORT["Get 排序值 / 缓存切片"]
+    SORT --> PAGE["skip / limit"]
+    PAGE --> DECODE["MemCodec.Decode"]
+    DECODE --> RESULT["隔离后的 Map / 字段投影"]
 ```
-
-索引只针对单个顶层字段，同一字段可创建不同类型；重复创建或删除不存在的索引返回错误。事务集合句柄不支持索引管理。哈希表和 Roaring 倒排索引加速标量的相等与 `$in`；跳表加速数字、字符串的相等、`$in` 和范围比较。每个集合自动建立 `_id` 跳表，支持相等、`$in` 和范围查询；该内置索引不在 `Indexes` 返回的用户索引定义中，也不能删除。多字段和 `$and` 可合并候选集；`$or` 的每个分支都能生成候选集时才使用索引。其余条件回退扫描，候选结果仍由匹配器验证。注册自定义操作符后查询会回退扫描，以保留回调的错误行为。
-
-索引定义保存在数据库日志中，索引内容驻留内存并在打开时重建，增加内存使用及打开、写入开销。插入、更新、删除及事务提交只维护受影响的索引项；事务内查询扫描事务视图，不使用二级索引。新版本可读取旧文件；旧版程序不保证能读取新日志，压实也会保留索引定义。
-
-`IndexUnique` 使用跳表保证同一集合中该字段的完整 JSON 值唯一，也可加速数字和字符串的相等、`$in` 和范围查询。缺失字段不参与约束；`null` 是一个值，最多出现一次。创建时检查已有文档，提交时检查事务的最终状态，冲突会使创建或提交失败；事务内可以暂时出现重复值。数组和对象按完整值比较，对象键顺序不影响比较。
-
-## 查询操作符
-
-以下示例使用 `jsondb.Map`（下表简写为 `Map`），适用于 `Find`、`Update`、`Delete` 的过滤参数以及聚合管道的 `$match`。同一个过滤对象内的条件同时生效；字段可以直接赋值表示相等，例如 `Map{"status": "active"}`。
-
-| 操作符     | 含义                                       | 简单示例                                                         |
-| ---------- | ------------------------------------------ | ---------------------------------------------------------------- |
-| `$eq`      | 字段存在且等于指定值                       | `Map{"age": Map{"$eq": 18}}`                                     |
-| `$ne`      | 字段不存在或不等于指定值                   | `Map{"status": Map{"$ne": "disabled"}}`                          |
-| `$gt`      | 字段大于指定值                             | `Map{"age": Map{"$gt": 18}}`                                     |
-| `$gte`     | 字段大于或等于指定值                       | `Map{"age": Map{"$gte": 18}}`                                    |
-| `$lt`      | 字段小于指定值                             | `Map{"age": Map{"$lt": 65}}`                                     |
-| `$lte`     | 字段小于或等于指定值                       | `Map{"age": Map{"$lte": 65}}`                                    |
-| `$in`      | 字段存在且等于数组中的任一完整值           | `Map{"status": Map{"$in": []any{"active", "pending"}}}`          |
-| `$nin`     | 字段不存在，或不等于数组中的任何完整值     | `Map{"status": Map{"$nin": []any{"disabled", "pending"}}}`       |
-| `$and`     | 数组中的条件全部满足                       | `Map{"$and": []Map{{"age": Map{"$gte": 18}}, {"active": true}}}` |
-| `$or`      | 数组中的至少一个条件满足                   | `Map{"$or": []Map{{"role": "admin"}, {"active": true}}}`         |
-| `$nor`     | 数组中的条件均不满足                       | `Map{"$nor": []Map{{"role": "admin"}, {"active": true}}}`        |
-| `$not`     | 字段条件不满足                             | `Map{"age": Map{"$not": Map{"$gte": 18}}}`                       |
-| `$regex`   | 字符串匹配 Go 正则表达式                   | `Map{"name": Map{"$regex": "^A"}}`                               |
-| `$type`    | 字段的 JSON 类型匹配                       | `Map{"name": Map{"$type": "string"}}`                            |
-| `$size`    | 数组长度等于指定值或满足比较条件           | `Map{"tags": Map{"$size": Map{"$gt": 2}}}`                       |
-| `$include` | 数组至少有一个元素等于指定值或满足字段条件 | `Map{"tags": Map{"$include": Map{"$regex": "^go"}}}`             |
-
-`$and`、`$or` 和 `$nor` 需要非空条件数组；同一字段可组合多个比较条件，例如 `Map{"age": Map{"$gte": 18, "$lt": 65}}`。大小比较只支持同类型的数字或字符串，其他类型不匹配。`$in` 和 `$nin` 按完整值比较，不会遍历文档中的数组。`$type` 支持 `string`、`number`（或 `double`）、`bool`（或 `boolean`）、`object`、`array` 和 `null`。字段名仅匹配顶层字段，不解析点号路径。`OpExists` 常量已预留，但当前尚未实现 `$exists` 查询。
-
-`$size` 接受非负整数（如 `Map{"$size": 2}`），也接受 `$eq`、`$ne`、`$gt`、`$gte`、`$lt`、`$lte` 组合条件。`$include` 可直接指定元素（如 `Map{"$include": "go"}`），也可指定元素条件。字段不存在或不是数组时均不匹配。
-
-`Find` 的同一个 `Map` 可包含 `$sort`、`$skip` 和 `$limit`；这些选项只适用于 `Find`。`$sort` 接受字段到方向的对象：`true` 或 `1` 为升序，`false` 或 `-1` 为降序；多个字段按字段名字典序确定优先级。`$skip` 和 `$limit` 为非负整数，`$limit: 0` 表示不限制。例如：
 
 ```go
 rows, err := users.Find(ctx, jsondb.Map{
     "age": jsondb.Map{jsondb.OpGte: 18},
-    jsondb.OpSort: jsondb.Map{"age": false},
-    jsondb.OpSkip: 5, jsondb.OpLimit: 10,
-    OpSelect: Select{"name": true, "age": true}
+    jsondb.OpSort: jsondb.Map{"age": -1}, // 数字：1 升序、-1 降序
+    jsondb.OpSkip: 5,
+    jsondb.OpLimit: 10,                  // Find 中 0 表示不限制
+    jsondb.OpSelect: jsondb.Select{"name": true, "age": true},
 })
+if err != nil {
+    return err
+}
+fmt.Println(rows)
+
+rows, err = users.Find(ctx, jsondb.Map{
+    "$select": jsondb.Select{"name": true, "_id": true},
+})
+if err != nil {
+    return err
+}
+fmt.Println(rows)
+
+rows, err = users.Find(ctx, jsondb.Map{
+    "$select": jsondb.Select{"password": false},
+})
+if err != nil {
+    return err
+}
+fmt.Println(rows)
 ```
 
-### 字段投影
+- 任意 true：仅保留 true 字段，_id 也不会自动保留。
+- 全部 false：排除这些字段；nil 或空 Select 返回全部字段。
+- 布尔排序：true 升序、false 降序；优先使用数字避免歧义。
+- 当前 OpDesc=true、OpAsc=false，名称与实际方向相反。
+- 多字段排序按字段名字典序确定优先级；最终同值按 _id 升序。
+- 混合投影时只保留 true 字段；不存在的字段忽略。
 
-`Find` 的第三个参数是 `Select`：传入 `nil` 或空 map 返回全部字段。有任意 `true` 时，仅返回标为 `true` 的字段；全部为 `false` 时返回其他所有字段。混用时，未指定字段也被隐藏，`false` 字段明确隐藏；`_id` 与其他字段遵循相同规则。不存在的字段会被忽略。投影在筛选、排序和分页之后执行。
+## 更新与删除
+
+Update、Delete 返回匹配数量并原子处理整批文档；更新不能修改 `_id`，每个字段最多使用一个操作符。
 
 ```go
-// 只返回 name 和 age（不自动包含 _id）
-rows, err := users.Find(ctx, Map{OpSelect: Select{"name": true, "age": true}}, )
-// 返回除 password 外的所有字段
-rows, err = users.Find(ctx, Map{OpSelect: Select{"password": false}})
+n, err := users.Update(ctx, jsondb.Map{"_id": "alice"}, jsondb.Map{
+    "age": jsondb.Map{"$inc": 1},          // 缺失字段从 0 开始
+    "credits": jsondb.Map{"$dcr": 2},      // 缺失字段从 0 开始
+    "active": true,                        // 直接赋值
+    "nickname": jsondb.Map{"$set": "Al"},
+    "obsolete": jsondb.Map{"$unset": true}, // 删除字段，参数值忽略
+    "literal": jsondb.Map{"$set": jsondb.Map{"$inc": 3}},
+})
+if err != nil {
+    return err
+}
+fmt.Println("updated:", n)
+
+n, err = users.Delete(ctx, jsondb.Map{"active": false})
+if err != nil {
+    return err
+}
+fmt.Println("deleted:", n)
 ```
 
-### 自定义查询操作符
+- $inc / $dcr 的参数和已有字段必须是数值。
+- 包含 $ 前缀键的对象值用 $set 包裹，避免被解释成操作符。
+- Delete(ctx, nil) 会删除集合内全部文档。
 
-可以为单个数据库实例注册字段查询操作符：
+## 索引
+
+每个集合自动建立 `_id` 跳表；不支持复合索引。索引定义落盘、内容驻留内存；事务内扫描 bytes 视图，不使用二级索引。
+
+```go
+indexes := []jsondb.Index{
+    {Field: "age", Type: jsondb.IndexSkipTable},            // 数字/字符串的相等、in、范围
+    {Field: "status", Type: jsondb.IndexHashTable},         // 标量相等、in
+    {Field: "score", Type: jsondb.IndexInvertedRoaring},     // 标量相等、in，不索引数组元素
+    {Field: "email", Type: jsondb.IndexUnique},             // 完整逻辑值唯一
+}
+for _, index := range indexes {
+    if err := users.CreateIndex(ctx, index.Field, index.Type); err != nil {
+        return err
+    }
+}
+registered, err := users.Indexes(ctx)
+if err != nil {
+    return err
+}
+fmt.Println(registered) // 不包含内置 _id 索引
+if err := users.DropIndex(ctx, "age", jsondb.IndexSkipTable); err != nil {
+    return err
+}
+```
+
+- 同一字段可创建不同类型；重复创建或删除不存在的索引会报错。
+- Unique：缺失不参与约束，null 最多一个，对象/数组按完整值比较。
+- 创建时检查已有文档；事务提交检查最终状态，事务内可暂时重复。
+- 数字/字符串的 Unique 还支持相等、in、范围查询。
+- AND 可合并候选集；OR 仅在每个分支都可生成候选集时使用索引。
+
+## 自定义操作符
+
+注册对单个 DB 实例有效，重开后需重新注册。回调参数是隔离副本，可并发调用；注册后查询回退扫描以保留回调错误行为。
 
 ```go
 err := db.RegisterOperator("$startsWith", func(value any, exists bool, operand any) (bool, error) {
     prefix, ok := operand.(string)
-    if !ok { return false, fmt.Errorf("$startsWith requires a string") }
+    if !ok {
+        return false, fmt.Errorf("$startsWith requires a string")
+    }
     text, ok := value.(string)
     return exists && ok && strings.HasPrefix(text, prefix), nil
 })
-rows, err := users.Find(ctx, jsondb.Map{"name": jsondb.Map{"$startsWith": "Al"}})
-```
-
-示例需要导入 `fmt` 和 `strings`。名称必须以 `$` 开头且不能是已注册或保留的内置操作符；注册只在当前 `DB` 实例有效，重开后需重新注册。操作符用于字段条件，也支持 `$not`、`$include` 和聚合 `$match`。`exists` 区分字段缺失和字段值为 `null`；值和参数是 JSON 副本，数字为 `float64`。回调错误会使查询或写操作失败；空结果不会调用回调，因此回调只在实际处理文档时验证参数。回调可能并发执行，须自行保证线程安全；事务持有数据库锁，不要在回调中调用同一数据库的读写操作。
-
-## 更新操作符
-
-更新对象按字段指定，普通值直接赋值，例如 `Map{"active": true}`。以下示例为 `Update` 的第三个参数：
-
-| 操作符   | 含义                                         | 简单示例                               |
-| -------- | -------------------------------------------- | -------------------------------------- |
-| `$set`   | 显式设置字段值                               | `Map{"active": Map{"$set": true}}`     |
-| `$unset` | 删除字段，操作符的值被忽略                   | `Map{"obsolete": Map{"$unset": true}}` |
-| `$inc`   | 给数值字段增加指定数值；字段不存在时从零开始 | `Map{"age": Map{"$inc": 1}}`           |
-| `$dcr`   | 给数值字段减去指定数值；字段不存在时从零开始 | `Map{"age": Map{"$dcr": 1}}`           |
-
-可组合不同字段的操作，例如：
-
-```go
-n, err := users.Update(ctx, jsondb.Map{"_id": "alice"}, jsondb.Map{
-    "age":    jsondb.Map{"$inc": 1},
-    "active": true,
+if err != nil {
+    return err
+}
+rows, err := users.Find(ctx, jsondb.Map{
+    "name": jsondb.Map{"$startsWith": "Al"},
 })
+if err != nil {
+    return err
+}
+fmt.Println(rows)
 ```
 
-`$inc` 和 `$dcr` 的参数和已有字段必须是数值；`_id` 不能修改。每个字段最多使用一个操作符。如果要设置的对象本身包含以 `$` 开头的键，使用 `$set` 显式包裹，例如 `Map{"data": Map{"$set": Map{"$inc": 1}}}`。不支持的操作符返回错误。
+- 名称必须以 $ 开头，不能重复或使用保留的内置操作符名。
+- 可用于字段条件、$not、$include 和聚合 $match；回调错误直接返回。
+- 不要在事务中的回调内调用同一 DB 的读写方法。
 
 ## 聚合
 
-`Aggregate` 接受按顺序执行的管道，语法参考 [MongoDB 聚合管道](https://www.mongodb.com/docs/manual/reference/operator/aggregation/group/)。例如先筛选成年用户，再按团队统计，并按人数降序排列：
+管道按顺序执行，首次分组前保留 bytes 快照和 ID 列表，通过 Get 读取源字段；分组后处理逻辑结果 Map。
+
+```mermaid
+flowchart LR
+    SNAP["不可变 bytes 快照 / ID"] --> STAGES["match / sort / skip / limit"]
+    STAGES --> GROUP["Get 分组键 / 累加字段"]
+    GROUP --> MAP["分组状态 / 结果 Map"]
+    MAP --> NEXT["后续阶段 / 隔离结果"]
+```
 
 ```go
 groups, err := users.Aggregate(ctx, []jsondb.Map{
     {"$match": jsondb.Map{"age": jsondb.Map{"$gte": 18}}},
     {"$group": jsondb.Map{
-        "_id":     "$team",
-        "count":   jsondb.Map{"$sum": 1},
-        "total":   jsondb.Map{"$sum": "$age"},
+        "_id": "$team", // nil 表示全部归为一组
+        "count": jsondb.Map{"$count": jsondb.Map{}},
+        "total": jsondb.Map{"$sum": "$age"},
         "average": jsondb.Map{"$avg": "$age"},
-        "min":     jsondb.Map{"$min": "$age"},
-        "max":     jsondb.Map{"$max": "$age"},
+        "min": jsondb.Map{"$min": "$age"},
+        "max": jsondb.Map{"$max": "$age"},
     }},
-    {"$sort": jsondb.Map{"count": -1}},
+    {"$sort": jsondb.Map{"count": -1}}, // 聚合仅支持单字段排序
     {"$skip": 0},
-    {"$limit": 10},
-})
-```
-
-| 管道阶段 | 用途                                                                           |
-| -------- | ------------------------------------------------------------------------------ |
-| `$match` | 使用查询过滤条件筛选当前结果。                                                 |
-| `$group` | 按 `_id` 分组，并计算各输出字段。`_id` 为 `"$字段名"` 或 `nil`（全部归一组）。 |
-| `$sort`  | 按一个字段排序，`1` 升序、`-1` 降序。                                          |
-| `$skip`  | 跳过指定数量的结果，允许 0。                                                   |
-| `$limit` | 最多返回指定数量的结果，必须大于 0。                                           |
-
-`$group` 支持 `$sum`、`$avg`、`$min`、`$max` 和 `$count` 累加器。`$sum: 1` 或 `$count: {}` 统计组内文档数；其他累加器接受 `"$字段名"` 或数值常量。`$sum` 和 `$avg` 跳过缺失或 `null` 的值；当前实现的所有数值累加器遇到非数值会返回错误。没有有效值时 `$sum` 为 0，`$avg`、`$min`、`$max` 为 `null`。没有匹配文档时返回空列表。
-
-此实现仅支持上述阶段、顶层字段引用和单字段排序；不支持其他 MongoDB 表达式或阶段，遇到不支持的操作符会返回错误。空管道返回集合中的全部文档。
-
-## 事务
-
-### 回调事务
-
-```go
-err := db.Transaction(ctx, func(tx *jsondb.Tx) error {
-    if err := tx.Collection("users").Insert(ctx, jsondb.Map{"_id": "carol"}); err != nil {
-        return err
-    }
-    return tx.Collection("audit").Insert(ctx, jsondb.Map{"event": "created carol"})
+    {"$limit": 10},                    // 聚合 limit 必须 > 0
 })
 if err != nil {
     return err
 }
+fmt.Println(groups)
 ```
 
-`Transaction` 将跨集合操作作为一次提交；回调返回错误时回滚。`tx.Collection` 返回事务内集合句柄。
+- 也可用 $sum: 1 计数；数值累加器接受 "$字段" 或数值常量。
+- 跳过缺失/null，遇到其他非数值报错。
+- 没有有效值时 sum 为 0，avg/min/max 为 null；空输入返回空列表。
+- 仅支持上述五类阶段与顶层字段引用；空管道返回全部文档。
 
-### 显式提交或回滚
+## 事务
+
+Begin 持有独占锁，结束前只使用 `tx.Collection`；不要并发使用同一 Tx。批量失败不部分生效，提交同步成功后才发布 bytes 和索引。
+
+```mermaid
+flowchart LR
+    OLD["已提交 bytes"] --> COPY["复制后 Set / Delete"]
+    COPY --> STAGED["事务暂存 bytes"]
+    STAGED --> CHECK["准备索引值 / 唯一性校验"]
+    CHECK --> RECORD["构造逻辑增量记录"]
+    RECORD --> SYNC["DiskCodec.Encode / 追加 / Sync"]
+    SYNC -->|"成功"| PUBLISH["发布 bytes 和索引 / 解锁"]
+    CHECK -->|"失败"| KEEP["丢弃暂存 / 保留旧状态 / 解锁"]
+    COPY -->|"失败"| KEEP
+    STAGED -->|"回调错误 / 取消"| KEEP
+    SYNC -->|"失败"| KEEP
+```
 
 ```go
+err := db.Transaction(ctx, func(tx *jsondb.Tx) error {
+    if err := tx.Collection("users").Insert(ctx, jsondb.Map{
+        "_id": "dave", "name": "Dave",
+    }); err != nil {
+        return err
+    }
+    return tx.Collection("audit").Insert(ctx, jsondb.Map{
+        "event": "created dave",
+    })
+})
+if err != nil {
+    return err
+}
+
 tx, err := db.Begin(ctx)
-if err != nil { return err }
-defer tx.Rollback() // 提交成功后会返回事务已结束的错误，此处忽略
-if err := tx.Collection("audit").Insert(ctx, jsondb.Map{"event": "updated"}); err != nil {
+if err != nil {
     return err
 }
-if err := tx.Collection("users").Insert(ctx, jsondb.Map{"_id": "bob"}); err != nil {
+defer tx.Rollback() // Commit 成功后本次回滚返回已结束错误，此处忽略
+if _, err := tx.Collection("users").Update(ctx,
+    jsondb.Map{"_id": "alice"}, jsondb.Map{"active": true},
+); err != nil {
     return err
 }
-return tx.Commit()
+if err := tx.Collection("audit").Insert(ctx, jsondb.Map{
+    "event": "activated alice",
+}); err != nil {
+    return err
+}
+if err := tx.Commit(); err != nil {
+    return err
+}
 ```
 
-`Begin` 持有数据库独占锁，直到调用 `Commit` 或 `Rollback`，即使 context 已取消也必须结束事务；因此推荐在 `Begin` 成功后立即 `defer tx.Rollback()`。提交前 context 取消会回滚并释放锁；提交或回滚后再次结束事务会返回错误。事务期间只使用 `tx.Collection`，同一 `DB` 的其他操作会等待事务结束。不要并发使用同一个事务对象。`Transaction` 回调由库负责提交或回滚，不能在回调中手动调用 `Commit` 或 `Rollback`；回调返回错误或提交前 context 取消会回滚，事务对象不能在回调外使用。批量操作失败不会部分生效。
+- 推荐回调形式：由库提交或回滚；回调返回错误即回滚。
+- 回调内不能手动 Commit/Rollback，也不能把 Tx 带出回调使用。
+- 显式事务：即使 context 已取消，也要 Commit 或 Rollback 释放锁。
 
-每次提交将一个事务的增量操作作为一条带版本、长度和校验和的记录追加并同步，然后发布内存状态。插入记录新文档，更新记录实际命中的 `_id` 和字段变更，删除记录集合和 `_id`；重放时不重新执行查询条件或自定义操作符。重开时顺序验证记录，末尾不完整记录会被截断，完整记录校验失败会返回错误。文件大于 32 MiB 且估算的失效记录字节占比达到阈值（默认 0.5）时自动压实，也可不受大小限制地调用 `Compact`；压实将当前状态写成完整快照。压实会阻塞写入，使用同目录临时文件、同步及原子替换，并同步目录。自动压实失败不会撤销已经成功的提交；替换后的同步失败会使数据库停止接受写入。日志写入或同步失败后同样必须关闭并重开；失败的提交在重开后可能存在或不存在。
+## 落盘回放与压实
 
-不支持复合索引或多进程并发访问。异常断电后的持久性依赖操作系统和文件系统正确实现同步与原子替换。
+DiskCodec 编码逻辑记录和快照，不直接保存 MemCodec 的内部 bytes。打开时回放后重建索引；文件大于 32 MiB 且估算失效比例达到阈值时自动压实。
 
-存储记录统一使用版本 5，增量和压实快照均包含编码器名称、长度和校验和。版本 1–4 的旧数据库文件不受支持；打开时返回错误，且不会迁移、删除或截断旧文件。切换前请另行备份需要保留的数据。
+```mermaid
+flowchart LR
+    FILE["记录：版本 / 长度 / CRC / Codec 名称"] --> VALIDATE{"完整且校验正确？"}
+    VALIDATE -->|"尾部不完整"| TRUNCATE["截断到最后完整记录"]
+    VALIDATE -->|"完整记录校验失败"| ERROR["Open 返回错误"]
+    VALIDATE -->|"是"| DECODE["按名称调用 DiskCodec.Decode"]
+    DECODE -->|"未注册或解码失败"| ERROR
+    DECODE --> REPLAY["MemCodec.Encode / Set / Delete"]
+    REPLAY --> INDEX["通过 Get 重建索引"]
+    TRUNCATE --> INDEX
+    INDEX -->|"手动 Compact / 写入达到阈值"| SNAPSHOT["逻辑快照"]
+    SNAPSHOT --> TEMP["DiskCodec.Encode / 同目录临时文件"]
+    TEMP --> SYNC["Sync 文件 / 原子替换 / Sync 目录"]
+```
+
+```go
+if err := db.Compact(); err != nil {
+    return err
+}
+
+if err := db.Close(); err != nil {
+    return err
+}
+```
+
+- 手动压实不受 32 MiB 限制，执行期间持有数据库独占锁。
+- 关闭错误需要显式检查。
+- 日志写入或同步失败后，DB 停止接受写入，需要关闭并重新 Open。
+- 此类失败提交重开后可能存在或不存在；回放不会重新执行查询/回调。
+- 自动压实失败不撤销已成功提交；替换后同步失败会停止接受写入。
+- bytes 长期保存文档；Map 仅用于接口、对象字段、分组及逻辑记录等。
+- 快照尺寸按逻辑 JSON 估算，不按自定义内存编码长度计算。
+- JSON 快照省略空的 Batch 和 indexes；非空索引与文档 _id 保留。
+
+记录头目前写版本字节 `4`（变量名 `magicV5`），不能仅据版本字节判断文件兼容。持久性依赖文件系统的同步及原子替换语义；切换版本或磁盘编码内容前备份并验证。

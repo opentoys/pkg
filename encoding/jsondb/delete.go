@@ -2,7 +2,6 @@ package jsondb
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 )
 
@@ -26,13 +25,25 @@ func (c *Collection) deleteIncremental(ctx context.Context, filter Map) (int, er
 		return 0, err
 	}
 	idx := db.indexData[c.name]
-	docs, err := filtered(db.data, c.name, filter, findOptions{}, c.operatorSnapshot(), idx)
+	ids, err := db.filteredBytes(db.data, c.name, filter, findOptions{}, c.operatorSnapshot(), idx)
+	if err != nil {
+		return 0, err
+	}
+	beforeBytes := map[string][]byte{}
+	for _, id := range ids {
+		beforeBytes[id] = db.data[c.name][id]
+	}
+	indexed, err := db.indexDocuments(beforeBytes, idx)
+	if err != nil {
+		return 0, err
+	}
+	logical, err := db.decodeState(byteState{c.name: beforeBytes})
 	if err != nil {
 		return 0, err
 	}
 	batch := aofBatch{}
-	for _, doc := range docs {
-		batch.Operations = append(batch.Operations, aofOperation{Collection: c.name, ID: doc[Id].(string), Delete: true})
+	for _, id := range ids {
+		batch.Operations = append(batch.Operations, aofOperation{Collection: c.name, ID: id, Delete: true})
 	}
 	if err := ctx.Err(); err != nil {
 		return 0, err
@@ -42,28 +53,23 @@ func (c *Collection) deleteIncremental(ctx context.Context, filter Map) (int, er
 	if err != nil {
 		return 0, err
 	}
-	live := estimatedLiveAfter(db.live, db.data, state{c.name: map[string]Map{}}, batch, db.indexDefs, db.indexDefs)
-	for _, doc := range docs {
-		id := doc[Id].(string)
+	live := estimatedLiveAfter(db.live, logical, state{c.name: map[string]Map{}}, batch, db.indexDefs, db.indexDefs)
+	for _, id := range ids {
 		number := idx.numbers[id]
-		removeIndexDocument(idx, doc, number)
+		removeIndexDocument(indexed[id], number)
 		idx.release(id)
 		delete(db.data[c.name], id)
 	}
 	db.finishWrite(n, live)
-	return len(docs), nil
+	return len(ids), nil
 }
 
-func removeIndexDocument(idx *collectionIndexes, doc Map, number uint32) {
-	for field, list := range idx.fields {
-		value, exists := doc[field]
-		if !exists {
-			continue
-		}
-		for _, index := range list {
+func removeIndexDocument(values indexValues, number uint32) {
+	for _, field := range values {
+		value := field.value
+		for _, index := range field.indexes {
 			if index.unique != nil {
-				encoded, _ := json.Marshal(canonicalIndexValue(value))
-				index.unique.remove(string(encoded), number)
+				index.unique.remove(field.uniqueKey, number)
 			}
 			if !scalar(value) {
 				continue

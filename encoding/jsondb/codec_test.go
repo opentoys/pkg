@@ -14,12 +14,12 @@ import (
 
 type testGobCodec struct{}
 
-func (testGobCodec) Marshal(v any) ([]byte, error) {
+func (testGobCodec) Encode(v any) ([]byte, error) {
 	var b bytes.Buffer
 	err := gob.NewEncoder(&b).Encode(v)
 	return b.Bytes(), err
 }
-func (testGobCodec) Unmarshal(b []byte, v any) error {
+func (testGobCodec) Decode(b []byte, v any) error {
 	return gob.NewDecoder(bytes.NewReader(b)).Decode(v)
 }
 
@@ -32,7 +32,7 @@ func TestJsonZipThreshold(t *testing.T) {
 		marker byte
 	}{{8190, 0}, {8191, 1}} {
 		want := strings.Repeat("x", tc.length)
-		data, err := codec.Marshal(want)
+		data, err := codec.Encode(want)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -40,13 +40,13 @@ func TestJsonZipThreshold(t *testing.T) {
 			t.Fatalf("JSON length %d: marker %d", tc.length+2, data[0])
 		}
 		var got string
-		if err := codec.Unmarshal(data, &got); err != nil || got != want {
+		if err := codec.Decode(data, &got); err != nil || got != want {
 			t.Fatalf("round trip: %v", err)
 		}
 	}
 	for _, data := range [][]byte{nil, {2}, {1}, {0}} {
 		var out any
-		if err := codec.Unmarshal(data, &out); err == nil {
+		if err := codec.Decode(data, &out); err == nil {
 			t.Fatalf("accepted malformed record %v", data)
 		}
 	}
@@ -55,7 +55,7 @@ func TestJsonZipThreshold(t *testing.T) {
 func TestJsonZipRecovery(t *testing.T) {
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "db")
-	db, err := Open(path, WithCodec("jsonzip", JsonZip{}))
+	db, err := openTestDB(path, WithDiskCodec("jsonzip", JsonZip{}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -70,7 +70,7 @@ func TestJsonZipRecovery(t *testing.T) {
 	if err = db.Close(); err != nil {
 		t.Fatal(err)
 	}
-	db, err = Open(path, WithCodec("jsonzip", JsonZip{}))
+	db, err = openTestDB(path, WithDiskCodec("jsonzip", JsonZip{}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -85,7 +85,7 @@ func TestCustomCodec(t *testing.T) {
 	gobOnce.Do(func() { gob.Register(map[string]any{}); gob.Register([]any{}) })
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "db")
-	db, err := Open(path, WithCodec("gob", testGobCodec{}))
+	db, err := openTestDB(path, WithDiskCodec("gob", testGobCodec{}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -100,13 +100,13 @@ func TestCustomCodec(t *testing.T) {
 	if err = db.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if db, err = Open(path); err == nil {
+	if db, err = openTestDB(path); err == nil {
 		db.Close()
 		t.Fatal("missing codec accepted")
 	} else if !strings.Contains(err.Error(), "not registered") {
 		t.Fatal(err)
 	}
-	db, err = Open(path, WithCodecDecoder("gob", testGobCodec{}))
+	db, err = Open(path, WithMemCodec(JSONMemCodec{}), WithDiskCodec("gob", testGobCodec{}), WithDiskCodec("json", JSONMemCodec{}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -121,7 +121,7 @@ func TestCustomCodec(t *testing.T) {
 	if err = db.Close(); err != nil {
 		t.Fatal(err)
 	}
-	db, err = Open(path, WithCodec("gob", testGobCodec{}))
+	db, err = openTestDB(path, WithDiskCodec("gob", testGobCodec{}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -131,7 +131,7 @@ func TestCustomCodec(t *testing.T) {
 	if err = db.Close(); err != nil {
 		t.Fatal(err)
 	}
-	db, err = Open(path, WithCodec("gob", testGobCodec{}))
+	db, err = openTestDB(path, WithDiskCodec("gob", testGobCodec{}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -148,17 +148,17 @@ func TestCustomCodec(t *testing.T) {
 
 type failingCodec struct{}
 
-func (failingCodec) Marshal(any) ([]byte, error) { return nil, errors.New("encode failed") }
-func (failingCodec) Unmarshal([]byte, any) error { return errors.New("decode failed") }
+func (failingCodec) Encode(any) ([]byte, error) { return nil, errors.New("encode failed") }
+func (failingCodec) Decode([]byte, any) error   { return errors.New("decode failed") }
 func TestCodecErrors(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "db")
-	if _, err := Open(path, WithCodec("", testGobCodec{})); err == nil {
+	if _, err := openTestDB(path, WithDiskCodec("", testGobCodec{})); err == nil {
 		t.Fatal("invalid codec accepted")
 	}
-	if _, err := Open(path, WithCodec("x", testGobCodec{}), WithCodecDecoder("x", testGobCodec{})); err == nil {
+	if _, err := openTestDB(path, WithDiskCodec("x", testGobCodec{}), WithDiskCodec("x", testGobCodec{})); err == nil {
 		t.Fatal("duplicate codec accepted")
 	}
-	db, err := Open(path, WithCodec("fail", failingCodec{}))
+	db, err := openTestDB(path, WithDiskCodec("fail", failingCodec{}))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -37,11 +37,11 @@ type collectionIndexes struct {
 	fields  map[string][]*fieldIndex
 }
 
-func (c *Collection) indexesForState(s state) (*collectionIndexes, error) {
+func (c *Collection) queryIndexes() *collectionIndexes {
 	if c.tx == nil {
-		return c.db.indexData[c.name], nil
+		return c.db.indexData[c.name]
 	}
-	return nil, nil
+	return nil
 }
 
 func validIndex(i Index) bool {
@@ -102,7 +102,7 @@ func canonicalIndexValue(v any) any {
 	return v
 }
 
-func buildIndexes(s state, defs map[string][]Index) (map[string]*collectionIndexes, error) {
+func (db *DB) buildByteIndexes(s byteState, defs map[string][]Index) (map[string]*collectionIndexes, error) {
 	result := map[string]*collectionIndexes{}
 	names := make(map[string]struct{}, len(s)+len(defs))
 	for name := range s {
@@ -144,9 +144,11 @@ func buildIndexes(s state, defs map[string][]Index) (map[string]*collectionIndex
 		sort.Strings(c.ids)
 		for n, id := range c.ids {
 			c.numbers[id] = uint32(n)
-			doc := docs[id]
 			for field, list := range c.fields {
-				value, exists := doc[field]
+				value, exists, err := db.memCodec.Get(docs[id], field)
+				if err != nil {
+					return nil, err
+				}
 				if !exists {
 					continue
 				}
@@ -242,7 +244,7 @@ func (c *Collection) changeIndex(ctx context.Context, index Index, create bool) 
 			defs[c.name] = list
 		}
 	}
-	return c.db.commitIndexes(ctx, c.db.data, defs)
+	return c.db.commitIndexes(ctx, defs)
 }
 
 // CreateIndex creates a persistent single-field index.
@@ -261,7 +263,7 @@ func (c *Collection) Indexes(ctx context.Context) ([]Index, error) {
 		return nil, errors.New("jsondb: index management in transaction")
 	}
 	var out []Index
-	err := c.read(ctx, func(state) error { out = append([]Index{}, c.db.indexDefs[c.name]...); return nil })
+	err := c.read(ctx, func(byteState) error { out = append([]Index{}, c.db.indexDefs[c.name]...); return nil })
 	return out, err
 }
 
@@ -429,26 +431,63 @@ func (idx *collectionIndexes) release(id string) {
 	idx.free = append(idx.free, number)
 }
 
-func checkUnique(idx *collectionIndexes, name string, after, changed map[string]Map) error {
+// indexValues are prepared through Get before writing, so index publication cannot fail.
+type indexValue struct {
+	field     string
+	indexes   []*fieldIndex
+	value     any
+	uniqueKey string
+}
+type indexValues []indexValue
+
+func (db *DB) indexDocuments(docs map[string][]byte, idx *collectionIndexes) (map[string]indexValues, error) {
+	out := make(map[string]indexValues, len(docs))
+	if idx == nil {
+		return out, nil
+	}
+	for id, b := range docs {
+		if b == nil {
+			continue
+		}
+		values := make(indexValues, 0, len(idx.fields))
+		for field, list := range idx.fields {
+			value, exists, err := db.memCodec.Get(b, field)
+			if err != nil {
+				return nil, err
+			}
+			if !exists {
+				continue
+			}
+			prepared := indexValue{field: field, indexes: list, value: value}
+			for _, index := range list {
+				if index.unique != nil {
+					encoded, err := json.Marshal(canonicalIndexValue(value))
+					if err != nil {
+						return nil, err
+					}
+					prepared.uniqueKey = string(encoded)
+					break
+				}
+			}
+			values = append(values, prepared)
+		}
+		out[id] = values
+	}
+	return out, nil
+}
+
+func checkUnique(idx *collectionIndexes, name string, after map[string]indexValues, changed idSet) error {
 	if idx == nil {
 		return nil
 	}
 	seen := map[*fieldIndex]map[string]bool{}
-	for _, d := range after {
-		for field, list := range idx.fields {
-			value, exists := d[field]
-			if !exists {
-				continue
-			}
-			for _, index := range list {
+	for _, values := range after {
+		for _, field := range values {
+			for _, index := range field.indexes {
 				if index.unique == nil {
 					continue
 				}
-				encoded, err := json.Marshal(canonicalIndexValue(value))
-				if err != nil {
-					return err
-				}
-				key := string(encoded)
+				key := field.uniqueKey
 				if seen[index] == nil {
 					seen[index] = map[string]bool{}
 				}
@@ -459,7 +498,7 @@ func checkUnique(idx *collectionIndexes, name string, after, changed map[string]
 					}
 				})
 				if found || seen[index][key] {
-					return fmt.Errorf("jsondb: duplicate value for unique index %q in collection %q", field, name)
+					return fmt.Errorf("jsondb: duplicate value for unique index %q in collection %q", field.field, name)
 				}
 				seen[index][key] = true
 			}
