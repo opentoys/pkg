@@ -1,4 +1,4 @@
-package jsondb
+package docdb
 
 import (
 	"bytes"
@@ -38,13 +38,13 @@ func (s JsonZip) Marshal(v any) (buf []byte, e error) {
 
 func (s JsonZip) Unmarshal(data []byte, v any) (e error) {
 	if len(data) == 0 {
-		return errors.New("jsondb: empty JsonZip record")
+		return errors.New("docdb: empty JsonZip record")
 	}
 	if data[0] == 0 {
 		return json.Unmarshal(data[1:], v)
 	}
 	if data[0] != 1 {
-		return errors.New("jsondb: invalid JsonZip marker")
+		return errors.New("docdb: invalid JsonZip marker")
 	}
 	gr, e := gzip.NewReader(bytes.NewReader(data[1:]))
 	if e != nil {
@@ -80,14 +80,14 @@ func registerCodec(db *DB, name string, codec Codec) {
 		return
 	}
 	if name == "" || len(name) > 255 || name == "json" || codec == nil {
-		db.codecErr = errors.New("jsondb: invalid codec")
+		db.codecErr = errors.New("docdb: invalid codec")
 		return
 	}
 	value := reflect.ValueOf(codec)
 	switch value.Kind() {
 	case reflect.Chan, reflect.Func, reflect.Map, reflect.Pointer, reflect.Slice:
 		if value.IsNil() {
-			db.codecErr = errors.New("jsondb: invalid codec")
+			db.codecErr = errors.New("docdb: invalid codec")
 			return
 		}
 	}
@@ -95,7 +95,7 @@ func registerCodec(db *DB, name string, codec Codec) {
 		db.codecs = map[string]Codec{}
 	}
 	if _, ok := db.codecs[name]; ok {
-		db.codecErr = fmt.Errorf("jsondb: duplicate codec %q", name)
+		db.codecErr = fmt.Errorf("docdb: duplicate codec %q", name)
 		return
 	}
 	db.codecs[name] = codec
@@ -144,7 +144,7 @@ func (db *DB) customRecord(record codecRecord) ([]byte, error) {
 		encoded, err = db.codecs[name].Marshal(record)
 	}
 	if err != nil {
-		return nil, fmt.Errorf("jsondb: codec %q encode: %w", db.codecName, err)
+		return nil, fmt.Errorf("docdb: codec %q encode: %w", db.codecName, err)
 	}
 	b := make([]byte, headerSize+1+len(name)+len(encoded))
 	p := b[headerSize:]
@@ -160,7 +160,7 @@ func (db *DB) customRecord(record codecRecord) ([]byte, error) {
 func (db *DB) decodeRecord(payload []byte) (codecRecord, error) {
 	var record codecRecord
 	if len(payload) < 1 || payload[0] == 0 || len(payload) < 1+int(payload[0]) {
-		return record, errors.New("jsondb: invalid codec record")
+		return record, errors.New("docdb: invalid codec record")
 	}
 	name := string(payload[1 : 1+int(payload[0])])
 	var err error
@@ -169,13 +169,13 @@ func (db *DB) decodeRecord(payload []byte) (codecRecord, error) {
 	} else if codec, ok := db.codecs[name]; ok {
 		err = codec.Unmarshal(payload[1+int(payload[0]):], &record)
 	} else {
-		return record, fmt.Errorf("jsondb: codec %q not registered", name)
+		return record, fmt.Errorf("docdb: codec %q not registered", name)
 	}
 	if err != nil {
-		return record, fmt.Errorf("jsondb: codec %q decode: %w", name, err)
+		return record, fmt.Errorf("docdb: codec %q decode: %w", name, err)
 	}
 	if (record.Batch == nil) == (record.Snapshot == nil) {
-		return record, errors.New("jsondb: invalid codec record")
+		return record, errors.New("docdb: invalid codec record")
 	}
 	return record, nil
 }

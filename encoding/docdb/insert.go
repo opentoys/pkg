@@ -1,4 +1,4 @@
-package jsondb
+package docdb
 
 import (
 	"context"
@@ -11,13 +11,13 @@ import (
 
 func (c *Collection) insertIncremental(ctx context.Context, docs []Map) error {
 	if ctx == nil {
-		return errors.New("jsondb: nil context")
+		return errors.New("docdb: nil context")
 	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	if c.name == "" {
-		return errors.New("jsondb: empty collection name")
+		return errors.New("docdb: empty collection name")
 	}
 	db := c.db
 	db.mu.Lock()
@@ -29,7 +29,7 @@ func (c *Collection) insertIncremental(ctx context.Context, docs []Map) error {
 		return err
 	}
 	if len(docs) == 0 {
-		return errors.New("jsondb: no documents")
+		return errors.New("docdb: no documents")
 	}
 	idx := db.indexData[c.name]
 	if idx == nil {
@@ -40,7 +40,7 @@ func (c *Collection) insertIncremental(ctx context.Context, docs []Map) error {
 		idx = indexes[c.name]
 	}
 	if uint64(len(idx.ids))+uint64(len(docs))-uint64(min(len(idx.free), len(docs))) > uint64(math.MaxUint32)+1 {
-		return errors.New("jsondb: bitmap document IDs exhausted")
+		return errors.New("docdb: bitmap document IDs exhausted")
 	}
 	pending := make(map[string]Map, len(docs))
 	batch := aofBatch{}
@@ -50,10 +50,10 @@ func (c *Collection) insertIncremental(ctx context.Context, docs []Map) error {
 			return err
 		}
 		if _, ok := db.data[c.name][key]; ok {
-			return fmt.Errorf("jsondb: duplicate _id %q", key)
+			return fmt.Errorf("docdb: duplicate _id %q", key)
 		}
 		if _, ok := pending[key]; ok {
-			return fmt.Errorf("jsondb: duplicate _id %q", key)
+			return fmt.Errorf("docdb: duplicate _id %q", key)
 		}
 
 		pending[key] = d
@@ -132,11 +132,11 @@ func normalizeDocument(doc Map) (Map, string, error) {
 	}
 	d, ok := v.(map[string]any)
 	if !ok || d == nil {
-		return nil, "", errors.New("jsondb: invalid document")
+		return nil, "", errors.New("docdb: invalid document")
 	}
 	for field := range d {
 		if field == "" || strings.HasPrefix(field, Op) {
-			return nil, "", errors.New("jsondb: invalid document field")
+			return nil, "", errors.New("docdb: invalid document field")
 		}
 	}
 	id, exists := d[Id]
@@ -149,7 +149,7 @@ func normalizeDocument(doc Map) (Map, string, error) {
 	}
 	key, ok := id.(string)
 	if !ok || key == "" {
-		return nil, "", errors.New("jsondb: _id must be a nonempty string")
+		return nil, "", errors.New("docdb: _id must be a nonempty string")
 	}
 	return d, key, nil
 }

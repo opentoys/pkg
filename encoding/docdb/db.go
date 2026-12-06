@@ -1,5 +1,5 @@
-// Package jsondb implements a single-file JSON document database.
-package jsondb
+// Package docdb implements a single-file JSON document database.
+package docdb
 
 import (
 	"context"
@@ -71,7 +71,7 @@ func Open(path string, opts ...Option) (*DB, error) {
 	db := &DB{path: path, data: state{}, threshold: 0.5}
 	for _, opt := range opts {
 		if opt == nil {
-			return nil, errors.New("jsondb: nil option")
+			return nil, errors.New("docdb: nil option")
 		}
 		opt(db)
 	}
@@ -79,7 +79,7 @@ func Open(path string, opts ...Option) (*DB, error) {
 		return nil, db.codecErr
 	}
 	if !(db.threshold > 0 && db.threshold < 1) {
-		return nil, errors.New("jsondb: threshold must be in (0, 1)")
+		return nil, errors.New("docdb: threshold must be in (0, 1)")
 	}
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0600)
 	if err != nil {
@@ -112,13 +112,13 @@ func (db *DB) replay() error {
 			return err
 		}
 		if n >= 4 && string(h[:3]) == "JDB" && h[3] != recordMagic[3] {
-			return fmt.Errorf("jsondb: unsupported record version %d at %d", h[3], off)
+			return fmt.Errorf("docdb: unsupported record version %d at %d", h[3], off)
 		}
 		if n < headerSize {
 			return db.truncate(off)
 		}
 		if string(h[:4]) != string(recordMagic[:]) || crc32.ChecksumIEEE(h[:16]) != binary.BigEndian.Uint32(h[16:]) {
-			return fmt.Errorf("jsondb: corrupt header at %d", off)
+			return fmt.Errorf("docdb: corrupt header at %d", off)
 		}
 		length := binary.BigEndian.Uint64(h[4:12])
 		if length > uint64(size-off-headerSize) {
@@ -129,15 +129,15 @@ func (db *DB) replay() error {
 			return err
 		}
 		if crc32.ChecksumIEEE(payload) != binary.BigEndian.Uint32(h[12:16]) {
-			return fmt.Errorf("jsondb: corrupt record at %d", off)
+			return fmt.Errorf("docdb: corrupt record at %d", off)
 		}
 		record, err := db.decodeRecord(payload)
 		if err != nil {
-			return fmt.Errorf("jsondb: invalid codec record at %d: %w", off, err)
+			return fmt.Errorf("docdb: invalid codec record at %d: %w", off, err)
 		}
 		if record.Snapshot != nil {
 			if record.Snapshot.Data == nil {
-				return errors.New("jsondb: invalid codec snapshot")
+				return errors.New("docdb: invalid codec snapshot")
 			}
 			if err = validateState(record.Snapshot.Data); err != nil {
 				return err
@@ -148,7 +148,7 @@ func (db *DB) replay() error {
 			for _, docs := range record.Snapshot.Data {
 				for _, doc := range docs {
 					if !validCodecValue(doc) {
-						return errors.New("jsondb: codec returned invalid document values")
+						return errors.New("docdb: codec returned invalid document values")
 					}
 				}
 			}
@@ -177,7 +177,7 @@ func (db *DB) replayBatch(batch aofBatch) error {
 	}
 	for _, op := range batch.Operations {
 		if op.Insert != nil && !validCodecValue(op.Insert) || op.Set != nil && !validCodecValue(op.Set) {
-			return errors.New("jsondb: codec returned invalid document values")
+			return errors.New("docdb: codec returned invalid document values")
 		}
 	}
 	return applyBatch(db.data, batch)
@@ -186,11 +186,11 @@ func (db *DB) replayBatch(batch aofBatch) error {
 func validateState(s state) error {
 	for name, docs := range s {
 		if name == "" || docs == nil {
-			return errors.New("jsondb: invalid collection")
+			return errors.New("docdb: invalid collection")
 		}
 		for id, d := range docs {
 			if id == "" || d == nil || d[Id] != id {
-				return errors.New("jsondb: invalid document")
+				return errors.New("docdb: invalid document")
 			}
 		}
 	}
@@ -248,10 +248,10 @@ func (db *DB) commitIndexes(ctx context.Context, s state, defs map[string][]Inde
 
 func (db *DB) check() error {
 	if db.closed {
-		return errors.New("jsondb: closed")
+		return errors.New("docdb: closed")
 	}
 	if db.failed {
-		return errors.New("jsondb: write failed; reopen database")
+		return errors.New("docdb: write failed; reopen database")
 	}
 	return nil
 }
@@ -263,7 +263,7 @@ func (tx *Tx) Collection(name string) *Collection { return &Collection{tx: tx, n
 // Begin starts an exclusive transaction. The caller must commit or roll it back.
 func (db *DB) Begin(ctx context.Context) (*Tx, error) {
 	if ctx == nil {
-		return nil, errors.New("jsondb: nil context")
+		return nil, errors.New("docdb: nil context")
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -283,10 +283,10 @@ func (db *DB) Begin(ctx context.Context) (*Tx, error) {
 // Commit persists all transaction changes and releases the database lock.
 func (tx *Tx) Commit() error {
 	if tx == nil || !tx.active {
-		return errors.New("jsondb: transaction closed")
+		return errors.New("docdb: transaction closed")
 	}
 	if tx.managed {
-		return errors.New("jsondb: transaction is managed by callback")
+		return errors.New("docdb: transaction is managed by callback")
 	}
 	defer tx.finish()
 	if err := tx.ctx.Err(); err != nil {
@@ -298,10 +298,10 @@ func (tx *Tx) Commit() error {
 // Rollback discards transaction changes and releases the database lock.
 func (tx *Tx) Rollback() error {
 	if tx == nil || !tx.active {
-		return errors.New("jsondb: transaction closed")
+		return errors.New("docdb: transaction closed")
 	}
 	if tx.managed {
-		return errors.New("jsondb: transaction is managed by callback")
+		return errors.New("docdb: transaction is managed by callback")
 	}
 	tx.finish()
 	return nil
@@ -315,7 +315,7 @@ func (tx *Tx) finish() {
 
 func (db *DB) Transaction(ctx context.Context, fn func(*Tx) error) error {
 	if fn == nil {
-		return errors.New("jsondb: nil callback")
+		return errors.New("docdb: nil callback")
 	}
 	tx, err := db.Begin(ctx)
 	if err != nil {
@@ -360,7 +360,7 @@ func (db *DB) compact() error {
 		return err
 	}
 	dir := filepath.Dir(db.path)
-	f, err := os.CreateTemp(dir, ".jsondb-*")
+	f, err := os.CreateTemp(dir, ".docdb-*")
 	if err != nil {
 		return err
 	}

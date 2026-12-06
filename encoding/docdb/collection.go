@@ -1,4 +1,4 @@
-package jsondb
+package docdb
 
 import (
 	"context"
@@ -9,17 +9,17 @@ import (
 
 func (c *Collection) read(ctx context.Context, fn func(state) error) error {
 	if ctx == nil {
-		return errors.New("jsondb: nil context")
+		return errors.New("docdb: nil context")
 	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	if c.name == "" {
-		return errors.New("jsondb: empty collection name")
+		return errors.New("docdb: empty collection name")
 	}
 	if c.tx != nil {
 		if !c.tx.active {
-			return errors.New("jsondb: transaction closed")
+			return errors.New("docdb: transaction closed")
 		}
 		if err := c.tx.ctx.Err(); err != nil {
 			return err
@@ -29,7 +29,7 @@ func (c *Collection) read(ctx context.Context, fn func(state) error) error {
 	c.db.mu.RLock()
 	defer c.db.mu.RUnlock()
 	if c.db.closed {
-		return errors.New("jsondb: closed")
+		return errors.New("docdb: closed")
 	}
 	return fn(c.db.data)
 }
@@ -93,11 +93,11 @@ func normalizeUpdate(update Map) (Map, error) {
 	}
 	u, ok := v.(map[string]any)
 	if !ok || len(u) == 0 {
-		return nil, errors.New("jsondb: invalid update")
+		return nil, errors.New("docdb: invalid update")
 	}
 	for field, value := range u {
 		if field == Id || field == "" || strings.HasPrefix(field, Op) {
-			return nil, errors.New("jsondb: invalid update field")
+			return nil, errors.New("docdb: invalid update field")
 		}
 		if ops, ok := value.(map[string]any); ok {
 			for op, arg := range ops {
@@ -105,16 +105,16 @@ func normalizeUpdate(update Map) (Map, error) {
 					continue
 				}
 				if len(ops) != 1 {
-					return nil, errors.New("jsondb: update field requires one operator")
+					return nil, errors.New("docdb: update field requires one operator")
 				}
 				switch op {
 				case OpSet, OpUnset:
 				case OpInc, OpDcr:
 					if _, ok := arg.(float64); !ok {
-						return nil, errors.New("jsondb: $inc requires numbers")
+						return nil, errors.New("docdb: $inc requires numbers")
 					}
 				default:
-					return nil, fmt.Errorf("jsondb: unsupported update %s", op)
+					return nil, fmt.Errorf("docdb: unsupported update %s", op)
 				}
 			}
 		}
@@ -146,7 +146,7 @@ func applyUpdate(d, u Map) error {
 					var valid bool
 					old, valid = current.(float64)
 					if !valid {
-						return errors.New("jsondb: $inc target is not numeric")
+						return errors.New("docdb: $inc target is not numeric")
 					}
 				}
 				d[k] = old + v.(float64)

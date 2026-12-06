@@ -1,4 +1,4 @@
-package jsondb
+package docdb
 
 import (
 	"context"
@@ -28,16 +28,16 @@ func (tx *Tx) view(name string) state {
 }
 func (c *Collection) txCheck(ctx context.Context) error {
 	if ctx == nil {
-		return errors.New("jsondb: nil context")
+		return errors.New("docdb: nil context")
 	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	if c.name == "" {
-		return errors.New("jsondb: empty collection name")
+		return errors.New("docdb: empty collection name")
 	}
 	if !c.tx.active {
-		return errors.New("jsondb: transaction closed")
+		return errors.New("docdb: transaction closed")
 	}
 	return c.tx.ctx.Err()
 }
@@ -52,7 +52,7 @@ func (c *Collection) txInsert(ctx context.Context, docs []Map) error {
 		return err
 	}
 	if len(docs) == 0 {
-		return errors.New("jsondb: no documents")
+		return errors.New("docdb: no documents")
 	}
 	pending := map[string]Map{}
 	for _, doc := range docs {
@@ -61,11 +61,11 @@ func (c *Collection) txInsert(ctx context.Context, docs []Map) error {
 			return err
 		}
 		if _, ok := pending[key]; ok {
-			return fmt.Errorf("jsondb: duplicate _id %q", key)
+			return fmt.Errorf("docdb: duplicate _id %q", key)
 		}
 		staged, has := c.tx.staged[c.name][key]
 		if (has && staged != nil) || (!has && c.tx.db.data[c.name][key] != nil) {
-			return fmt.Errorf("jsondb: duplicate _id %q", key)
+			return fmt.Errorf("docdb: duplicate _id %q", key)
 		}
 		pending[key] = d
 	}
@@ -165,7 +165,7 @@ func (tx *Tx) commit() error {
 		}
 		free := len(idx.free) + removed
 		if uint64(len(idx.ids))+uint64(added)-uint64(min(free, added)) > uint64(math.MaxUint32)+1 {
-			return errors.New("jsondb: bitmap document IDs exhausted")
+			return errors.New("docdb: bitmap document IDs exhausted")
 		}
 		if err := checkUnique(idx, name, after[name], docs); err != nil {
 			return err

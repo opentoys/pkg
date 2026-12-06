@@ -1,4 +1,4 @@
-package jsondb
+package docdb
 
 import (
 	"context"
@@ -8,13 +8,13 @@ import (
 
 func (c *Collection) deleteIncremental(ctx context.Context, filter Map) (int, error) {
 	if ctx == nil {
-		return 0, errors.New("jsondb: nil context")
+		return 0, errors.New("docdb: nil context")
 	}
 	if err := ctx.Err(); err != nil {
 		return 0, err
 	}
 	if c.name == "" {
-		return 0, errors.New("jsondb: empty collection name")
+		return 0, errors.New("docdb: empty collection name")
 	}
 	db := c.db
 	db.mu.Lock()

@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"log"
 
-	"github.com/opentoys/pkg/encoding/jsondb"
+	"github.com/opentoys/pkg/encoding/docdb"
 )
 
 func main() {
@@ -15,7 +15,7 @@ func main() {
 }
 
 func run() (err error) {
-	db, err := jsondb.Open("data.db", jsondb.WithCompactionThreshold(.8))
+	db, err := docdb.Open("data.db", docdb.WithCompactionThreshold(.8))
 	if err != nil {
 		return err
 	}
@@ -24,9 +24,9 @@ func run() (err error) {
 			err = closeErr
 		}
 	}()
-	rows, err := db.Collection("users").Find(context.Background(), jsondb.Map{
-		jsondb.OpSort:  jsondb.Map{"created_on": jsondb.OpDesc},
-		jsondb.OpLimit: 10,
+	rows, err := db.Collection("users").Find(context.Background(), docdb.Map{
+		docdb.OpSort:  docdb.Map{"created_on": docdb.OpDesc},
+		docdb.OpLimit: 10,
 	})
 	if err != nil {
 		return err

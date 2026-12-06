@@ -20,7 +20,7 @@ go get github.com/opentoys/pkg
 | [`chinese/holiday`](chinese/holiday) | 中国节假日日期判断 |
 | [`encoding/base58`](encoding/base58)、[`encoding/base62`](encoding/base62) | Base58、Base62 编解码 |
 | [`encoding/jsonx`](encoding/jsonx) | JSON 复制、序列化和注释移除 |
-| [`encoding/jsondb`](encoding/jsondb/README.md) | 单文件 JSON 文档数据库，支持索引、聚合和事务 |
+| [`encoding/docdb`](encoding/docdb/README.md) | 单文件 JSON 文档数据库，支持索引、聚合和事务 |
 | [`env`](env) | 环境文件读取与解析 |
 | [`gopool`](gopool) | 并发执行函数 |
 | [`injects`](injects) | 基于结构体标签的依赖注入 |

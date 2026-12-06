@@ -1,4 +1,4 @@
-package jsondb
+package docdb
 
 import (
 	"context"
@@ -51,12 +51,12 @@ func validIndex(i Index) bool {
 func validateIndexes(defs map[string][]Index) error {
 	for name, list := range defs {
 		if name == "" {
-			return errors.New("jsondb: invalid index collection")
+			return errors.New("docdb: invalid index collection")
 		}
 		seen := map[Index]bool{}
 		for _, i := range list {
 			if !validIndex(i) || seen[i] {
-				return errors.New("jsondb: invalid index definition")
+				return errors.New("docdb: invalid index definition")
 			}
 			seen[i] = true
 		}
@@ -115,7 +115,7 @@ func buildIndexes(s state, defs map[string][]Index) (map[string]*collectionIndex
 		list := defs[name]
 		docs := s[name]
 		if uint64(len(docs)) > uint64(math.MaxUint32)+1 {
-			return nil, errors.New("jsondb: bitmap document IDs exhausted")
+			return nil, errors.New("docdb: bitmap document IDs exhausted")
 		}
 		c := &collectionIndexes{fields: map[string][]*fieldIndex{}, numbers: map[string]uint32{}}
 		c.fields[Id] = []*fieldIndex{{numbers: &skipList[float64]{}, text: &skipList[string]{}}}
@@ -157,7 +157,7 @@ func buildIndexes(s state, defs map[string][]Index) (map[string]*collectionIndex
 							return nil, err
 						}
 						if !idx.unique.insert(string(key), uint32(n)) {
-							return nil, fmt.Errorf("jsondb: duplicate value for unique index %q in collection %q", field, name)
+							return nil, fmt.Errorf("docdb: duplicate value for unique index %q in collection %q", field, name)
 						}
 					}
 					if !scalar(value) {
@@ -195,16 +195,16 @@ func buildIndexes(s state, defs map[string][]Index) (map[string]*collectionIndex
 
 func (c *Collection) changeIndex(ctx context.Context, index Index, create bool) error {
 	if ctx == nil {
-		return errors.New("jsondb: nil context")
+		return errors.New("docdb: nil context")
 	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	if c.tx != nil {
-		return errors.New("jsondb: index management in transaction")
+		return errors.New("docdb: index management in transaction")
 	}
 	if c.name == "" || !validIndex(index) {
-		return errors.New("jsondb: invalid index")
+		return errors.New("docdb: invalid index")
 	}
 	c.db.mu.Lock()
 	defer c.db.mu.Unlock()
@@ -228,12 +228,12 @@ func (c *Collection) changeIndex(ctx context.Context, index Index, create bool) 
 	}
 	if create {
 		if pos >= 0 {
-			return fmt.Errorf("jsondb: index already exists: %s (%s)", index.Field, index.Type)
+			return fmt.Errorf("docdb: index already exists: %s (%s)", index.Field, index.Type)
 		}
 		defs[c.name] = append(list, index)
 	} else {
 		if pos < 0 {
-			return fmt.Errorf("jsondb: index not found: %s (%s)", index.Field, index.Type)
+			return fmt.Errorf("docdb: index not found: %s (%s)", index.Field, index.Type)
 		}
 		list = append(list[:pos], list[pos+1:]...)
 		if len(list) == 0 {
@@ -258,7 +258,7 @@ func (c *Collection) DropIndex(ctx context.Context, field, indexType string) err
 // Indexes returns a copy of the collection's index definitions.
 func (c *Collection) Indexes(ctx context.Context) ([]Index, error) {
 	if c.tx != nil {
-		return nil, errors.New("jsondb: index management in transaction")
+		return nil, errors.New("docdb: index management in transaction")
 	}
 	var out []Index
 	err := c.read(ctx, func(state) error { out = append([]Index{}, c.db.indexDefs[c.name]...); return nil })
@@ -459,7 +459,7 @@ func checkUnique(idx *collectionIndexes, name string, after, changed map[string]
 					}
 				})
 				if found || seen[index][key] {
-					return fmt.Errorf("jsondb: duplicate value for unique index %q in collection %q", field, name)
+					return fmt.Errorf("docdb: duplicate value for unique index %q in collection %q", field, name)
 				}
 				seen[index][key] = true
 			}

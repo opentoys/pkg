@@ -1,4 +1,4 @@
-package jsondb
+package docdb
 
 import (
 	"errors"
@@ -12,11 +12,11 @@ type Operator func(value any, exists bool, operand any) (bool, error)
 // RegisterOperator registers a custom field predicate on this database.
 func (db *DB) RegisterOperator(name string, fn Operator) error {
 	if len(name) < 2 || !strings.HasPrefix(name, Op) || fn == nil {
-		return errors.New("jsondb: invalid custom operator")
+		return errors.New("docdb: invalid custom operator")
 	}
 	switch name {
 	case OpEq, OpNe, OpGt, OpGte, OpLt, OpLte, OpIn, OpNin, OpType, OpExists, OpRegex, OpSize, OpInclude, OpInc, OpDcr, OpUnset, OpSet, OpAnd, OpOr, OpNot, OpNor, OpSelect, OpSort, OpSkip, OpLimit, OpMatch, OpGroup, OpMax, OpMin, OpAvg, OpSum, "$count":
-		return fmt.Errorf("jsondb: reserved operator %s", name)
+		return fmt.Errorf("docdb: reserved operator %s", name)
 	}
 	db.operatorMu.Lock()
 	defer db.operatorMu.Unlock()
@@ -24,7 +24,7 @@ func (db *DB) RegisterOperator(name string, fn Operator) error {
 		db.operators = map[string]Operator{}
 	}
 	if _, ok := db.operators[name]; ok {
-		return fmt.Errorf("jsondb: operator already registered: %s", name)
+		return fmt.Errorf("docdb: operator already registered: %s", name)
 	}
 	db.operators[name] = fn
 	return nil

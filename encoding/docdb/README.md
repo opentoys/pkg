@@ -1,4 +1,4 @@
-# jsondb
+# docdb
 
 单文件嵌入式 JSON 文档数据库，仅依赖 Go 标准库。文档和索引驻留内存；每个文件限一个进程、一个 DB 实例打开，不提供文件锁。
 
@@ -6,7 +6,7 @@
 
 ## 快速开始
 
-完整程序；在空目录运行。后续片段放入返回 error 的函数，沿用 ctx、db、users，按需导入 context、fmt、strings 和 jsondb。
+完整程序；在空目录运行。后续片段放入返回 error 的函数，沿用 ctx、db、users，按需导入 context、fmt、strings 和 docdb。
 
 ```go
 package main
@@ -16,7 +16,7 @@ import (
     "fmt"
     "log"
 
-    "github.com/opentoys/pkg/encoding/jsondb"
+    "github.com/opentoys/pkg/encoding/docdb"
 )
 
 func main() {
@@ -26,7 +26,7 @@ func main() {
 }
 
 func run() (err error) {
-    db, err := jsondb.Open("data.jdb")
+    db, err := docdb.Open("data.jdb")
     if err != nil {
         return err
     }
@@ -38,16 +38,16 @@ func run() (err error) {
     ctx := context.Background()
     users := db.Collection("users")
     if err := users.Insert(ctx,
-        jsondb.Map{"_id": "alice", "name": "Alice", "age": 20, "team": "go"},
-        jsondb.Map{"_id": "bob", "name": "Bob", "age": 25, "team": "go"},
+        docdb.Map{"_id": "alice", "name": "Alice", "age": 20, "team": "go"},
+        docdb.Map{"_id": "bob", "name": "Bob", "age": 25, "team": "go"},
     ); err != nil {
         return err
     }
-    rows, err := users.Find(ctx, jsondb.Map{
-        "age": jsondb.Map{jsondb.OpGte: 18},
-        jsondb.OpSort: jsondb.Map{"age": jsondb.OpDesc},
-        jsondb.OpSelect: jsondb.Select{"name": true, "age": true},
-        jsondb.OpLimit: 10,
+    rows, err := users.Find(ctx, docdb.Map{
+        "age": docdb.Map{docdb.OpGte: 18},
+        docdb.OpSort: docdb.Map{"age": docdb.OpDesc},
+        docdb.OpSelect: docdb.Select{"name": true, "age": true},
+        docdb.OpLimit: 10,
     })
     if err != nil {
         return err
@@ -64,15 +64,15 @@ func run() (err error) {
 ```go
 // JsonZip：不超过 8 KiB 的 JSON 加未压缩标记保存，更大的 JSON 使用 gzip。
 // 该片段独立打开另一个数据库文件。
-archive, err := jsondb.Open("archive.jdb",
-    jsondb.WithCompactionThreshold(0.8),
-    jsondb.WithCodec("jsonzip", jsondb.JsonZip{}),
+archive, err := docdb.Open("archive.jdb",
+    docdb.WithCompactionThreshold(0.8),
+    docdb.WithCodec("jsonzip", docdb.JsonZip{}),
 )
 if err != nil {
     return err
 }
 if err := archive.Collection("events").Insert(ctx,
-    jsondb.Map{"event": "created"},
+    docdb.Map{"event": "created"},
 ); err != nil {
     archive.Close()
     return err
@@ -82,8 +82,8 @@ if err := archive.Close(); err != nil {
 }
 
 // 读取旧 jsonzip 记录，新记录改用默认 JSON。
-archive, err = jsondb.Open("archive.jdb",
-    jsondb.WithCodecDecoder("jsonzip", jsondb.JsonZip{}),
+archive, err = docdb.Open("archive.jdb",
+    docdb.WithCodecDecoder("jsonzip", docdb.JsonZip{}),
 )
 if err != nil {
     return err
@@ -109,10 +109,10 @@ func (customCodec) Unmarshal(data []byte, v any) error {
     return json.Unmarshal(data, v)
 }
 
-var _ jsondb.Codec = customCodec{}
+var _ docdb.Codec = customCodec{}
 
-func openCustom(path string) (*jsondb.DB, error) {
-    return jsondb.Open(path, jsondb.WithCodec("custom-v1", customCodec{}))
+func openCustom(path string) (*docdb.DB, error) {
+    return docdb.Open(path, docdb.WithCodec("custom-v1", customCodec{}))
 }
 ```
 
@@ -133,7 +133,7 @@ Map 是 map[string]any，Select 是 map[string]bool。输入、结果均经 JSON
 
 ```go
 // _id 缺省时生成；不会回写输入 Map；显式值必须为非空字符串。
-doc := jsondb.Map{"name": "Carol", "age": 30}
+doc := docdb.Map{"name": "Carol", "age": 30}
 if err := users.Insert(ctx, doc); err != nil {
     return err
 }
@@ -141,19 +141,19 @@ fmt.Println(doc["_id"]) // nil
 
 // 同批插入原子提交；任何主键或唯一索引冲突使整批失败。
 if err := users.Insert(ctx,
-    jsondb.Map{"_id": "dave", "age": 18},
-    jsondb.Map{"_id": "erin", "age": 19},
+    docdb.Map{"_id": "dave", "age": 18},
+    docdb.Map{"_id": "erin", "age": 19},
 ); err != nil {
     return err
 }
 
 // 普通赋值与操作符都按顶层字段指定；_id 禁止修改。
-n, err := users.Update(ctx, jsondb.Map{"_id": "alice"}, jsondb.Map{
-    "age": jsondb.Map{jsondb.OpInc: 1}, // 缺失时从 0 开始
-    "credits": jsondb.Map{jsondb.OpDcr: 2},
+n, err := users.Update(ctx, docdb.Map{"_id": "alice"}, docdb.Map{
+    "age": docdb.Map{docdb.OpInc: 1}, // 缺失时从 0 开始
+    "credits": docdb.Map{docdb.OpDcr: 2},
     "active": true,
-    "obsolete": jsondb.Map{jsondb.OpUnset: true}, // 参数值被忽略
-    "settings": jsondb.Map{jsondb.OpSet: jsondb.Map{"$flag": true}},
+    "obsolete": docdb.Map{docdb.OpUnset: true}, // 参数值被忽略
+    "settings": docdb.Map{docdb.OpSet: docdb.Map{"$flag": true}},
 })
 if err != nil {
     return err
@@ -162,7 +162,7 @@ fmt.Println("matched:", n)
 
 // Update、Delete 默认处理全部匹配项，分别批量原子提交。
 // 空过滤器匹配所有文档；空更新对象返回错误。
-n, err = users.Delete(ctx, jsondb.Map{"active": false})
+n, err = users.Delete(ctx, docdb.Map{"active": false})
 if err != nil {
     return err
 }
@@ -174,26 +174,26 @@ fmt.Println("deleted:", n)
 同一对象内条件取 AND；大小比较仅支持同类型数字或字符串。$in/$nin 比较完整值，不自动遍历数组。未知操作符及非法参数返回错误。
 
 ```go
-filters := []jsondb.Map{
+filters := []docdb.Map{
     {"age": 20},
-    {"age": jsondb.Map{jsondb.OpEq: 20}},
-    {"status": jsondb.Map{jsondb.OpNe: "disabled"}}, // 包含字段缺失
-    {"age": jsondb.Map{jsondb.OpGt: 18, jsondb.OpLte: 65}},
-    {"age": jsondb.Map{jsondb.OpGte: 18, jsondb.OpLt: 65}},
-    {"status": jsondb.Map{jsondb.OpIn: []any{"active", "pending"}}},
-    {"status": jsondb.Map{jsondb.OpNin: []any{"disabled"}}}, // 包含缺失
-    {"name": jsondb.Map{jsondb.OpRegex: "^A"}}, // Go 正则表达式
-    {"name": jsondb.Map{jsondb.OpType: "string"}},
-    {"email": jsondb.Map{jsondb.OpExists: true}}, // 包含 null
-    {"email": jsondb.Map{jsondb.OpExists: false}}, // 仅字段缺失
-    {"tags": jsondb.Map{jsondb.OpSize: 2}},
-    {"tags": jsondb.Map{jsondb.OpSize: jsondb.Map{jsondb.OpGt: 2}}},
-    {"tags": jsondb.Map{jsondb.OpInclude: "go"}},
-    {"tags": jsondb.Map{jsondb.OpInclude: jsondb.Map{jsondb.OpRegex: "^go"}}},
-    {"age": jsondb.Map{jsondb.OpNot: jsondb.Map{jsondb.OpGte: 18}}},
-    {jsondb.OpAnd: []jsondb.Map{{"active": true}, {"team": "go"}}},
-    {jsondb.OpOr: []jsondb.Map{{"role": "admin"}, {"active": true}}},
-    {jsondb.OpNor: []jsondb.Map{{"role": "admin"}, {"active": true}}},
+    {"age": docdb.Map{docdb.OpEq: 20}},
+    {"status": docdb.Map{docdb.OpNe: "disabled"}}, // 包含字段缺失
+    {"age": docdb.Map{docdb.OpGt: 18, docdb.OpLte: 65}},
+    {"age": docdb.Map{docdb.OpGte: 18, docdb.OpLt: 65}},
+    {"status": docdb.Map{docdb.OpIn: []any{"active", "pending"}}},
+    {"status": docdb.Map{docdb.OpNin: []any{"disabled"}}}, // 包含缺失
+    {"name": docdb.Map{docdb.OpRegex: "^A"}}, // Go 正则表达式
+    {"name": docdb.Map{docdb.OpType: "string"}},
+    {"email": docdb.Map{docdb.OpExists: true}}, // 包含 null
+    {"email": docdb.Map{docdb.OpExists: false}}, // 仅字段缺失
+    {"tags": docdb.Map{docdb.OpSize: 2}},
+    {"tags": docdb.Map{docdb.OpSize: docdb.Map{docdb.OpGt: 2}}},
+    {"tags": docdb.Map{docdb.OpInclude: "go"}},
+    {"tags": docdb.Map{docdb.OpInclude: docdb.Map{docdb.OpRegex: "^go"}}},
+    {"age": docdb.Map{docdb.OpNot: docdb.Map{docdb.OpGte: 18}}},
+    {docdb.OpAnd: []docdb.Map{{"active": true}, {"team": "go"}}},
+    {docdb.OpOr: []docdb.Map{{"role": "admin"}, {"active": true}}},
+    {docdb.OpNor: []docdb.Map{{"role": "admin"}, {"active": true}}},
 }
 for _, filter := range filters {
     rows, err := users.Find(ctx, filter)
@@ -211,12 +211,12 @@ $type 支持 null、string、number/double、bool/boolean、object、array；缺
 这些选项仅用于 Find。多排序字段按字段名字典序确定优先级，同值按 _id 升序。投影在筛选、排序和分页之后执行，_id 没有隐式保留规则。
 
 ```go
-rows, err := users.Find(ctx, jsondb.Map{
+rows, err := users.Find(ctx, docdb.Map{
     "active": true,
-    jsondb.OpSort: jsondb.Map{"age": jsondb.OpDesc}, // false 或 -1 降序
-    jsondb.OpSkip: 0,
-    jsondb.OpLimit: 10, // 非负整数；0 表示无限制
-    jsondb.OpSelect: jsondb.Select{"name": true, "age": true},
+    docdb.OpSort: docdb.Map{"age": docdb.OpDesc}, // false 或 -1 降序
+    docdb.OpSkip: 0,
+    docdb.OpLimit: 10, // 非负整数；0 表示无限制
+    docdb.OpSelect: docdb.Select{"name": true, "age": true},
 })
 if err != nil {
     return err
@@ -224,9 +224,9 @@ if err != nil {
 fmt.Println(rows)
 
 // OpAsc=true 或 1 升序；全 false 表示排除，其他字段保留。
-rows, err = users.Find(ctx, jsondb.Map{
-    jsondb.OpSort: jsondb.Map{"age": jsondb.OpAsc},
-    jsondb.OpSelect: jsondb.Map{"password": false},
+rows, err = users.Find(ctx, docdb.Map{
+    docdb.OpSort: docdb.Map{"age": docdb.OpAsc},
+    docdb.OpSelect: docdb.Map{"password": false},
 })
 if err != nil {
     return err
@@ -236,8 +236,8 @@ fmt.Println(rows)
 // 任意 true 表示包含模式；混合配置只保留 true 字段。
 // nil 或空 Select 返回全部字段；不存在字段忽略。
 // Select、普通 Map 均可；非对象或非布尔字段值返回错误。
-rows, err = users.Find(ctx, jsondb.Map{
-    jsondb.OpSelect: jsondb.Select{"name": true, "password": false},
+rows, err = users.Find(ctx, docdb.Map{
+    docdb.OpSelect: docdb.Select{"name": true, "password": false},
 })
 if err != nil {
     return err
@@ -261,8 +261,8 @@ err := db.RegisterOperator("$startsWith", func(value any, exists bool, operand a
 if err != nil {
     return err
 }
-rows, err := users.Find(ctx, jsondb.Map{
-    "name": jsondb.Map{"$startsWith": "Al"},
+rows, err := users.Find(ctx, docdb.Map{
+    "name": docdb.Map{"$startsWith": "Al"},
 })
 if err != nil {
     return err
@@ -277,11 +277,11 @@ fmt.Println(rows)
 单个顶层字段可建多种索引。内置 _id 跳表不在 Indexes 中列出且不能删除；事务句柄不支持索引管理。索引定义落盘，内容驻留内存，打开时重建，写入时增量维护。
 
 ```go
-for _, index := range []jsondb.Index{
-    {Field: "email", Type: jsondb.IndexHashTable},
-    {Field: "age", Type: jsondb.IndexSkipTable},
-    {Field: "team", Type: jsondb.IndexInvertedRoaring},
-    {Field: "username", Type: jsondb.IndexUnique},
+for _, index := range []docdb.Index{
+    {Field: "email", Type: docdb.IndexHashTable},
+    {Field: "age", Type: docdb.IndexSkipTable},
+    {Field: "team", Type: docdb.IndexInvertedRoaring},
+    {Field: "username", Type: docdb.IndexUnique},
 } {
     if err := users.CreateIndex(ctx, index.Field, index.Type); err != nil {
         return err
@@ -292,7 +292,7 @@ if err != nil {
     return err
 }
 fmt.Println(indexes)
-if err := users.DropIndex(ctx, "age", jsondb.IndexSkipTable); err != nil {
+if err := users.DropIndex(ctx, "age", docdb.IndexSkipTable); err != nil {
     return err
 }
 ```
@@ -320,19 +320,19 @@ flowchart TD
 阶段按顺序执行；空管道返回全部文档。$sort 仅一个字段且方向为 1/-1；$skip 允许 0，$limit 必须大于 0，与 Find 不同。
 
 ```go
-groups, err := users.Aggregate(ctx, []jsondb.Map{
-    {jsondb.OpMatch: jsondb.Map{"age": jsondb.Map{jsondb.OpGte: 18}}},
-    {jsondb.OpGroup: jsondb.Map{
+groups, err := users.Aggregate(ctx, []docdb.Map{
+    {docdb.OpMatch: docdb.Map{"age": docdb.Map{docdb.OpGte: 18}}},
+    {docdb.OpGroup: docdb.Map{
         "_id": "$team", // nil 表示全部归为一组
-        "count": jsondb.Map{jsondb.OpCount: jsondb.Map{}},
-        "total": jsondb.Map{jsondb.OpSum: "$age"},
-        "average": jsondb.Map{jsondb.OpAvg: "$age"},
-        "min": jsondb.Map{jsondb.OpMin: "$age"},
-        "max": jsondb.Map{jsondb.OpMax: "$age"},
+        "count": docdb.Map{docdb.OpCount: docdb.Map{}},
+        "total": docdb.Map{docdb.OpSum: "$age"},
+        "average": docdb.Map{docdb.OpAvg: "$age"},
+        "min": docdb.Map{docdb.OpMin: "$age"},
+        "max": docdb.Map{docdb.OpMax: "$age"},
     }},
-    {jsondb.OpSort: jsondb.Map{"count": -1}},
-    {jsondb.OpSkip: 0},
-    {jsondb.OpLimit: 10},
+    {docdb.OpSort: docdb.Map{"count": -1}},
+    {docdb.OpSkip: 0},
+    {docdb.OpLimit: 10},
 })
 if err != nil {
     return err
@@ -340,10 +340,10 @@ if err != nil {
 fmt.Println(groups)
 
 // $sum: 1 也能计数；其他数值累加器接受字段引用或数值常量。
-counts, err := users.Aggregate(ctx, []jsondb.Map{
-    {jsondb.OpGroup: jsondb.Map{
+counts, err := users.Aggregate(ctx, []docdb.Map{
+    {docdb.OpGroup: docdb.Map{
         "_id": nil,
-        "count": jsondb.Map{jsondb.OpSum: 1},
+        "count": docdb.Map{docdb.OpSum: 1},
     }},
 })
 if err != nil {
@@ -368,14 +368,14 @@ flowchart LR
 回调事务跨集合原子提交，错误或 panic 回滚；生命周期由库管理，回调中不能手动 Commit/Rollback，事务对象不能逃逸或并发使用。
 
 ```go
-err := db.Transaction(ctx, func(tx *jsondb.Tx) error {
+err := db.Transaction(ctx, func(tx *docdb.Tx) error {
     if err := tx.Collection("users").Insert(ctx,
-        jsondb.Map{"_id": "carol", "age": 30},
+        docdb.Map{"_id": "carol", "age": 30},
     ); err != nil {
         return err
     }
     return tx.Collection("audit").Insert(ctx,
-        jsondb.Map{"event": "created carol"},
+        docdb.Map{"event": "created carol"},
     )
 })
 if err != nil {
@@ -392,13 +392,13 @@ if err != nil {
 }
 defer tx.Rollback() // 成功提交后返回的“事务已结束”错误在此忽略。
 if _, err := tx.Collection("users").Update(ctx,
-    jsondb.Map{"_id": "alice"},
-    jsondb.Map{"age": jsondb.Map{jsondb.OpInc: 1}},
+    docdb.Map{"_id": "alice"},
+    docdb.Map{"age": docdb.Map{docdb.OpInc: 1}},
 ); err != nil {
     return err
 }
 if err := tx.Collection("audit").Insert(ctx,
-    jsondb.Map{"event": "updated alice"},
+    docdb.Map{"event": "updated alice"},
 ); err != nil {
     return err
 }

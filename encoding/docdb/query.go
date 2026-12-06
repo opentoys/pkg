@@ -1,4 +1,4 @@
-package jsondb
+package docdb
 
 import (
 	"container/heap"
@@ -68,13 +68,13 @@ func (matcher *matcher) match(d Map, q Map) (bool, error) {
 		if k == OpAnd || k == OpOr || k == OpNor {
 			a, ok := v.([]any)
 			if !ok || len(a) == 0 {
-				return false, fmt.Errorf("jsondb: %s requires a nonempty array", k)
+				return false, fmt.Errorf("docdb: %s requires a nonempty array", k)
 			}
 			matched := k == OpAnd
 			for _, item := range a {
 				sub, ok := item.(map[string]any)
 				if !ok {
-					return false, errors.New("jsondb: invalid logical filter")
+					return false, errors.New("docdb: invalid logical filter")
 				}
 				m, e := matcher.match(d, sub)
 				if e != nil {
@@ -93,7 +93,7 @@ func (matcher *matcher) match(d Map, q Map) (bool, error) {
 			continue
 		}
 		if strings.HasPrefix(k, Op) {
-			return false, fmt.Errorf("jsondb: unsupported operator %s", k)
+			return false, fmt.Errorf("docdb: unsupported operator %s", k)
 		}
 		actual, exists := d[k]
 		ops, ok := v.(map[string]any)
@@ -115,27 +115,27 @@ func (matcher *matcher) match(d Map, q Map) (bool, error) {
 			case OpExists:
 				wantExists, ok := want.(bool)
 				if !ok {
-					return false, errors.New("jsondb: $exists requires a boolean")
+					return false, errors.New("docdb: $exists requires a boolean")
 				}
 				m = exists == wantExists
 			case OpSize:
 				if conditions, ok := want.(map[string]any); ok {
 					if len(conditions) == 0 {
-						return false, errors.New("jsondb: $size requires a length or comparison")
+						return false, errors.New("docdb: $size requires a length or comparison")
 					}
 					for operator, value := range conditions {
 						n, ok := value.(float64)
 						if !ok || n < 0 || math.Trunc(n) != n {
-							return false, errors.New("jsondb: invalid $size length")
+							return false, errors.New("docdb: invalid $size length")
 						}
 						switch operator {
 						case OpEq, OpNe, OpGt, OpGte, OpLt, OpLte:
 						default:
-							return false, fmt.Errorf("jsondb: unsupported $size operator %s", operator)
+							return false, fmt.Errorf("docdb: unsupported $size operator %s", operator)
 						}
 					}
 				} else if n, ok := want.(float64); !ok || n < 0 || math.Trunc(n) != n {
-					return false, errors.New("jsondb: invalid $size length")
+					return false, errors.New("docdb: invalid $size length")
 				}
 				array, ok := actual.([]any)
 				length := Map{}
@@ -166,14 +166,14 @@ func (matcher *matcher) match(d Map, q Map) (bool, error) {
 			case OpRegex:
 				pattern, ok := want.(string)
 				if !ok {
-					return false, errors.New("jsondb: $regex requires a string")
+					return false, errors.New("docdb: $regex requires a string")
 				}
 				re := matcher.regexps[pattern]
 				if re == nil {
 					var err error
 					re, err = regexp.Compile(pattern)
 					if err != nil {
-						return false, fmt.Errorf("jsondb: invalid $regex: %w", err)
+						return false, fmt.Errorf("docdb: invalid $regex: %w", err)
 					}
 					if matcher.regexps == nil {
 						matcher.regexps = make(map[string]*regexp.Regexp)
@@ -185,7 +185,7 @@ func (matcher *matcher) match(d Map, q Map) (bool, error) {
 			case OpType:
 				typ, ok := want.(string)
 				if !ok {
-					return false, errors.New("jsondb: $type requires a string")
+					return false, errors.New("docdb: $type requires a string")
 				}
 				switch typ {
 				case "null":
@@ -201,17 +201,17 @@ func (matcher *matcher) match(d Map, q Map) (bool, error) {
 				case "array":
 					_, m = actual.([]any)
 				default:
-					return false, fmt.Errorf("jsondb: unsupported $type %s", typ)
+					return false, fmt.Errorf("docdb: unsupported $type %s", typ)
 				}
 				m = exists && m
 			case OpNot:
 				sub, ok := want.(map[string]any)
 				if !ok || len(sub) == 0 {
-					return false, errors.New("jsondb: $not requires an operator object")
+					return false, errors.New("docdb: $not requires an operator object")
 				}
 				for k := range sub {
 					if !strings.HasPrefix(k, Op) {
-						return false, errors.New("jsondb: $not requires an operator object")
+						return false, errors.New("docdb: $not requires an operator object")
 					}
 				}
 				matched, err := matcher.match(d, Map{k: sub})
@@ -240,7 +240,7 @@ func (matcher *matcher) match(d Map, q Map) (bool, error) {
 			case OpIn, OpNin:
 				a, ok := want.([]any)
 				if !ok {
-					return false, fmt.Errorf("jsondb: %s requires an array", op)
+					return false, fmt.Errorf("docdb: %s requires an array", op)
 				}
 				for _, x := range a {
 					if exists && reflect.DeepEqual(actual, x) {
@@ -253,7 +253,7 @@ func (matcher *matcher) match(d Map, q Map) (bool, error) {
 			default:
 				fn, ok := matcher.operators[op]
 				if !ok {
-					return false, fmt.Errorf("jsondb: unsupported operator %s", op)
+					return false, fmt.Errorf("docdb: unsupported operator %s", op)
 				}
 				if d != nil {
 					valueCopy, err := normalize(actual)
@@ -289,7 +289,7 @@ func (h *resultHeap) Pop() any          { n := len(h.docs) - 1; v := h.docs[n]; 
 
 func filtered(s state, name string, filter Map, opts findOptions, operators map[string]Operator, indexes *collectionIndexes) ([]Map, error) {
 	if opts.Skip < 0 || opts.Limit < 0 {
-		return nil, errors.New("jsondb: negative pagination")
+		return nil, errors.New("docdb: negative pagination")
 	}
 	v, e := normalize(filter)
 	if e != nil {
@@ -300,7 +300,7 @@ func filtered(s state, name string, filter Map, opts findOptions, operators map[
 		var ok bool
 		q, ok = v.(map[string]any)
 		if !ok {
-			return nil, errors.New("jsondb: invalid filter")
+			return nil, errors.New("docdb: invalid filter")
 		}
 	}
 	matcher := matcher{operators: operators}
@@ -309,7 +309,7 @@ func filtered(s state, name string, filter Map, opts findOptions, operators map[
 	}
 	for _, s := range opts.Sort {
 		if s.Field == "" {
-			return nil, errors.New("jsondb: empty sort field")
+			return nil, errors.New("docdb: empty sort field")
 		}
 	}
 	out := []Map{}
@@ -421,13 +421,13 @@ func findQuery(filter Map) (Map, findOptions, error) {
 	if value, exists := q[OpSelect]; exists && value != nil {
 		fields, ok := value.(map[string]any)
 		if !ok {
-			return nil, opts, errors.New("jsondb: $select requires an object of booleans")
+			return nil, opts, errors.New("docdb: $select requires an object of booleans")
 		}
 		opts.Projection = make(Select, len(fields))
 		for field, value := range fields {
 			visible, ok := value.(bool)
 			if !ok {
-				return nil, opts, errors.New("jsondb: $select requires boolean values")
+				return nil, opts, errors.New("docdb: $select requires boolean values")
 			}
 			opts.Projection[field] = visible
 		}
@@ -437,7 +437,7 @@ func findQuery(filter Map) (Map, findOptions, error) {
 		if value, ok := q[key]; ok {
 			n, ok := value.(float64)
 			if !ok || n < 0 || n != math.Trunc(n) || n >= float64(math.MaxInt) {
-				return nil, opts, fmt.Errorf("jsondb: invalid %s", key)
+				return nil, opts, fmt.Errorf("docdb: invalid %s", key)
 			}
 			if key == OpSkip {
 				opts.Skip = int(n)
@@ -450,7 +450,7 @@ func findQuery(filter Map) (Map, findOptions, error) {
 	if value, ok := q[OpSort]; ok {
 		fields, ok := value.(map[string]any)
 		if !ok || len(fields) == 0 {
-			return nil, opts, errors.New("jsondb: $sort requires a nonempty object")
+			return nil, opts, errors.New("docdb: $sort requires a nonempty object")
 		}
 		keys := make([]string, 0, len(fields))
 		for field := range fields {
@@ -459,7 +459,7 @@ func findQuery(filter Map) (Map, findOptions, error) {
 		sort.Strings(keys)
 		for _, field := range keys {
 			if field == "" {
-				return nil, opts, errors.New("jsondb: empty sort field")
+				return nil, opts, errors.New("docdb: empty sort field")
 			}
 			var desc bool
 			switch direction := fields[field].(type) {
@@ -467,11 +467,11 @@ func findQuery(filter Map) (Map, findOptions, error) {
 				desc = !direction
 			case float64:
 				if direction != 1 && direction != -1 {
-					return nil, opts, errors.New("jsondb: invalid sort direction")
+					return nil, opts, errors.New("docdb: invalid sort direction")
 				}
 				desc = direction < 0
 			default:
-				return nil, opts, errors.New("jsondb: invalid sort direction")
+				return nil, opts, errors.New("docdb: invalid sort direction")
 			}
 			opts.Sort = append(opts.Sort, sortField{Field: field, Desc: desc})
 		}

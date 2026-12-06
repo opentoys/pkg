@@ -1,4 +1,4 @@
-package jsondb
+package docdb
 
 import (
 	"encoding/json"
@@ -83,51 +83,51 @@ func changes(old, next state, oldDefs, nextDefs map[string][]Index) aofBatch {
 func applyBatch(s state, batch aofBatch) error {
 	for _, op := range batch.Operations {
 		if op.Collection == "" {
-			return errors.New("jsondb: invalid AOF collection")
+			return errors.New("docdb: invalid AOF collection")
 		}
 		if op.ID == "" {
 			if op.Insert != nil || op.Delete || len(op.Set) != 0 || len(op.Unset) != 0 || s[op.Collection] != nil {
-				return errors.New("jsondb: invalid AOF collection creation")
+				return errors.New("docdb: invalid AOF collection creation")
 			}
 			s[op.Collection] = map[string]Map{}
 			continue
 		}
 		if op.Insert != nil {
 			if op.Delete || len(op.Set) != 0 || len(op.Unset) != 0 || op.Insert[Id] != op.ID {
-				return errors.New("jsondb: invalid AOF insert")
+				return errors.New("docdb: invalid AOF insert")
 			}
 			if s[op.Collection] == nil {
 				s[op.Collection] = map[string]Map{}
 			}
 			if _, exists := s[op.Collection][op.ID]; exists {
-				return errors.New("jsondb: duplicate AOF insert")
+				return errors.New("docdb: duplicate AOF insert")
 			}
 			s[op.Collection][op.ID] = op.Insert
 			continue
 		}
 		d, exists := s[op.Collection][op.ID]
 		if !exists {
-			return fmt.Errorf("jsondb: AOF document %q missing", op.ID)
+			return fmt.Errorf("docdb: AOF document %q missing", op.ID)
 		}
 		if op.Delete {
 			if len(op.Set) != 0 || len(op.Unset) != 0 {
-				return errors.New("jsondb: invalid AOF delete")
+				return errors.New("docdb: invalid AOF delete")
 			}
 			delete(s[op.Collection], op.ID)
 			continue
 		}
 		if len(op.Set) == 0 && len(op.Unset) == 0 {
-			return errors.New("jsondb: empty AOF update")
+			return errors.New("docdb: empty AOF update")
 		}
 		for k, v := range op.Set {
 			if k == Id {
-				return errors.New("jsondb: invalid AOF update")
+				return errors.New("docdb: invalid AOF update")
 			}
 			d[k] = v
 		}
 		for _, k := range op.Unset {
 			if k == Id {
-				return errors.New("jsondb: invalid AOF update")
+				return errors.New("docdb: invalid AOF update")
 			}
 			delete(d, k)
 		}

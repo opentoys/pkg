@@ -1,4 +1,4 @@
-package jsondb
+package docdb
 
 const (
 	Op = "$"
