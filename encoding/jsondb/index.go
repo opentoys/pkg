@@ -37,11 +37,11 @@ type collectionIndexes struct {
 	fields  map[string][]*fieldIndex
 }
 
-func (c *Collection) indexesForState(s state) (*collectionIndexes, error) {
+func (c *Collection) queryIndexes() *collectionIndexes {
 	if c.tx == nil {
-		return c.db.indexData[c.name], nil
+		return c.db.indexData[c.name]
 	}
-	return nil, nil
+	return nil
 }
 
 func validIndex(i Index) bool {

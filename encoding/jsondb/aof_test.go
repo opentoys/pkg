@@ -30,7 +30,7 @@ func TestAOFIncrementalRecovery(t *testing.T) {
 	if _, err = db.file.ReadAt(buf, start); err != nil {
 		t.Fatal(err)
 	}
-	if string(buf[:4]) != string(magicV5[:]) {
+	if string(buf[:4]) != string(recordMagic[:]) {
 		t.Fatal("expected incremental record")
 	}
 	record, err := db.decodeRecord(buf[headerSize:])

@@ -70,12 +70,15 @@ type snapshot struct {
 func Open(path string, opts ...Option) (*DB, error) {
 	db := &DB{path: path, data: state{}, threshold: 0.5}
 	for _, opt := range opts {
+		if opt == nil {
+			return nil, errors.New("jsondb: nil option")
+		}
 		opt(db)
 	}
 	if db.codecErr != nil {
 		return nil, db.codecErr
 	}
-	if db.threshold <= 0 || db.threshold >= 1 {
+	if !(db.threshold > 0 && db.threshold < 1) {
 		return nil, errors.New("jsondb: threshold must be in (0, 1)")
 	}
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0600)
@@ -108,13 +111,13 @@ func (db *DB) replay() error {
 		if err != nil && err != io.EOF {
 			return err
 		}
-		if n >= 4 && string(h[:3]) == "JDB" && h[3] != magicV5[3] {
+		if n >= 4 && string(h[:3]) == "JDB" && h[3] != recordMagic[3] {
 			return fmt.Errorf("jsondb: unsupported record version %d at %d", h[3], off)
 		}
 		if n < headerSize {
 			return db.truncate(off)
 		}
-		if string(h[:4]) != string(magicV5[:]) || crc32.ChecksumIEEE(h[:16]) != binary.BigEndian.Uint32(h[16:]) {
+		if string(h[:4]) != string(recordMagic[:]) || crc32.ChecksumIEEE(h[:16]) != binary.BigEndian.Uint32(h[16:]) {
 			return fmt.Errorf("jsondb: corrupt header at %d", off)
 		}
 		length := binary.BigEndian.Uint64(h[4:12])

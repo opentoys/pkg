@@ -85,7 +85,7 @@ func registerCodec(db *DB, name string, codec Codec) {
 	}
 	value := reflect.ValueOf(codec)
 	switch value.Kind() {
-	case reflect.Chan, reflect.Func, reflect.Interface, reflect.Map, reflect.Pointer, reflect.Slice:
+	case reflect.Chan, reflect.Func, reflect.Map, reflect.Pointer, reflect.Slice:
 		if value.IsNil() {
 			db.codecErr = errors.New("jsondb: invalid codec")
 			return
@@ -126,7 +126,7 @@ func validCodecValue(v any) bool {
 	}
 }
 
-var magicV5 = [4]byte{'J', 'D', 'B', 4}
+var recordMagic = [4]byte{'J', 'D', 'B', 4}
 
 type codecRecord struct {
 	Batch    *aofBatch
@@ -151,7 +151,7 @@ func (db *DB) customRecord(record codecRecord) ([]byte, error) {
 	p[0] = byte(len(name))
 	copy(p[1:], name)
 	copy(p[1+len(name):], encoded)
-	copy(b, magicV5[:])
+	copy(b, recordMagic[:])
 	binary.BigEndian.PutUint64(b[4:12], uint64(len(p)))
 	binary.BigEndian.PutUint32(b[12:16], crc32.ChecksumIEEE(p))
 	binary.BigEndian.PutUint32(b[16:20], crc32.ChecksumIEEE(b[:16]))

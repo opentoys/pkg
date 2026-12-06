@@ -56,7 +56,7 @@ err = db.Transaction(ctx, func(tx *jsondb.Tx) error {
 })
 ```
 
-以下示例除特别说明外都假设已创建 `ctx`、`db` 和 `users`，并省略部分错误处理。`Insert` 支持多个文档，`Update` 和 `Delete` 返回匹配文档数，默认处理全部匹配项。`_id` 必须是非空字符串，缺省时自动生成；生成的 ID 不会写回传入的 map。输入和返回值都经过 JSON 深拷贝，数字以 `float64` 表示。集合在第一次成功插入时创建。空过滤器匹配所有文档，`Limit: 0` 表示无限制；排序字段相同时以 `_id` 升序排序。
+以下示例除特别说明外都假设已创建 `ctx`、`db` 和 `users`，并省略部分错误处理。`Insert` 支持多个文档，`Update` 和 `Delete` 返回匹配文档数，默认处理全部匹配项。`_id` 必须是非空字符串，缺省时自动生成；生成的 ID 不会写回传入的 map。新插入文档的顶层字段名不能为空或以 `$` 开头，嵌套对象不受此限制；已有文件仍可读取。输入和返回值都经过 JSON 深拷贝，数字以 `float64` 表示。集合在第一次成功插入时创建。空过滤器匹配所有文档，`Limit: 0` 表示无限制；排序字段相同时以 `_id` 升序排序。
 
 <a id="api-reference"></a>
 ## 公开 API 一览
@@ -254,11 +254,11 @@ err = users.DropIndex(ctx, "age", jsondb.IndexSkipTable)
 | `$size`    | 数组长度等于指定值或满足比较条件           | `Map{"tags": Map{"$size": Map{"$gt": 2}}}`                       |
 | `$include` | 数组至少有一个元素等于指定值或满足字段条件 | `Map{"tags": Map{"$include": Map{"$regex": "^go"}}}`             |
 
-`$and`、`$or` 和 `$nor` 需要非空条件数组；同一字段可组合多个比较条件，例如 `Map{"age": Map{"$gte": 18, "$lt": 65}}`。大小比较只支持同类型的数字或字符串，其他类型不匹配。`$in` 和 `$nin` 按完整值比较，不会遍历文档中的数组。`$type` 支持 `string`、`number`（或 `double`）、`bool`（或 `boolean`）、`object`、`array` 和 `null`。字段名仅匹配顶层字段，不解析点号路径。`OpExists` 常量已预留，但当前尚未实现 `$exists` 查询。
+`$and`、`$or` 和 `$nor` 需要非空条件数组；同一字段可组合多个比较条件，例如 `Map{"age": Map{"$gte": 18, "$lt": 65}}`。大小比较只支持同类型的数字或字符串，其他类型不匹配。`$in` 和 `$nin` 按完整值比较，不会遍历文档中的数组。`$type` 支持 `string`、`number`（或 `double`）、`bool`（或 `boolean`）、`object`、`array` 和 `null`。字段名仅匹配顶层字段，不解析点号路径。`Map{"field": Map{OpExists: true}}` 匹配字段存在（包括 null），false 匹配字段缺失；参数必须是布尔值。
 
 `$size` 接受非负整数（如 `Map{"$size": 2}`），也接受 `$eq`、`$ne`、`$gt`、`$gte`、`$lt`、`$lte` 组合条件。`$include` 可直接指定元素（如 `Map{"$include": "go"}`），也可指定元素条件。字段不存在或不是数组时均不匹配。
 
-`Find` 的同一个 `Map` 可包含 `$sort`、`$skip` 和 `$limit`；这些选项只适用于 `Find`。`$sort` 接受字段到方向的对象：`true` 或 `1` 为升序，`false` 或 `-1` 为降序；多个字段按字段名字典序确定优先级。注意当前常量 `OpDesc` 的值为 `true`、`OpAsc` 的值为 `false`，其名称与实际排序方向相反；建议直接使用布尔值或数字。`$skip` 和 `$limit` 为非负整数，`$limit: 0` 表示不限制。例如：
+`Find` 的同一个 `Map` 可包含 `$sort`、`$skip` 和 `$limit`；这些选项只适用于 `Find`。`$sort` 接受字段到方向的对象：`true` 或 `1` 为升序，`false` 或 `-1` 为降序；多个字段按字段名字典序确定优先级。`OpAsc=true` 为升序，`OpDesc=false` 为降序。`$skip` 和 `$limit` 为非负整数，`$limit: 0` 表示不限制。例如：
 
 ```go
 rows, err := users.Find(ctx, jsondb.Map{
@@ -272,7 +272,7 @@ rows, err := users.Find(ctx, jsondb.Map{
 <a id="projection"></a>
 ### 字段投影
 
-`Find` 的第三个参数是 `Select`：传入 `nil` 或空 map 返回全部字段。有任意 `true` 时，仅返回标为 `true` 的字段；全部为 `false` 时返回其他所有字段。混用时，未指定字段也被隐藏，`false` 字段明确隐藏；`_id` 与其他字段遵循相同规则。不存在的字段会被忽略。投影在筛选、排序和分页之后执行。
+在 `Find` 的过滤条件 Map 中使用 `OpSelect` 设置投影，值支持 `Select` 或布尔值组成的普通 Map；其他类型返回错误。传入 `nil` 或空 map 返回全部字段。有任意 `true` 时，仅返回标为 `true` 的字段；全部为 `false` 时返回其他所有字段。混用时，未指定字段也被隐藏，`false` 字段明确隐藏；`_id` 与其他字段遵循相同规则。不存在的字段会被忽略。投影在筛选、排序和分页之后执行。
 
 ```go
 // 只返回 name 和 age（不自动包含 _id）
@@ -397,4 +397,4 @@ return tx.Commit()
 
 不支持复合索引或多进程并发访问。异常断电后的持久性依赖操作系统和文件系统正确实现同步与原子替换。
 
-当前实现将记录头的版本字节写为 `4`（代码中的标识名为 `magicV5`）；记录包含编码器名称、长度和校验和。不能仅凭版本字节判断其他版本文件与当前编码格式兼容，打开不兼容文件可能失败。切换版本前请备份并验证数据。
+当前实现将记录头的版本字节写为 `4`（代码中的标识名为 `recordMagic`）；记录包含编码器名称、长度和校验和。不能仅凭版本字节判断其他版本文件与当前编码格式兼容，打开不兼容文件可能失败。切换版本前请备份并验证数据。

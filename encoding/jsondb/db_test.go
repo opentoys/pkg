@@ -16,7 +16,7 @@ import (
 
 func TestData(t *testing.T) {
 	ctx := context.Background()
-	db, e := Open("data.db", WithCodec("jsonzip", JsonZip{}))
+	db, e := Open(filepath.Join(t.TempDir(), "data.db"), WithCodec("jsonzip", JsonZip{}))
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -551,7 +551,7 @@ func TestFindProjection(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {
-		projection Select
+		projection any
 		want       Map
 	}{
 		{nil, Map{"_id": "a", "name": "Alice", "age": float64(30), "nested": Map{"x": float64(1)}}},
@@ -559,11 +559,24 @@ func TestFindProjection(t *testing.T) {
 		{Select{"name": true, "missing": true}, Map{"name": "Alice"}},
 		{Select{"age": false, "_id": false}, Map{"name": "Alice", "nested": Map{"x": float64(1)}}},
 		{Select{"name": true, "age": false}, Map{"name": "Alice"}},
+		{Map{"name": true}, Map{"name": "Alice"}},
+		{Map{"age": false, "_id": false}, Map{"name": "Alice", "nested": Map{"x": float64(1)}}},
+		{Select{"missing": true}, Map{}},
 	} {
 		rows, e := c.Find(ctx, Map{"_id": "a", OpSelect: tc.projection})
 		if e != nil || len(rows) != 1 || !reflect.DeepEqual(rows[0], tc.want) {
 			t.Fatalf("projection %v: %v %v", tc.projection, rows, e)
 		}
+	}
+	for _, projection := range []any{42, "name", []any{}, Map{"name": 1}, Map{"name": nil}} {
+		for _, collection := range []*Collection{c, db.Collection("empty")} {
+			if _, err := collection.Find(ctx, Map{OpSelect: projection}); err == nil {
+				t.Fatalf("accepted invalid projection %v", projection)
+			}
+		}
+	}
+	if err := db.RegisterOperator(OpSelect, func(any, bool, any) (bool, error) { return true, nil }); err == nil {
+		t.Fatal("registered reserved $select")
 	}
 	rows, err := c.Find(ctx, Map{OpSort: Map{"age": false}, OpLimit: 1, OpSelect: Select{"name": true}})
 	if err != nil || len(rows) != 1 || rows[0]["name"] != "Alice" {

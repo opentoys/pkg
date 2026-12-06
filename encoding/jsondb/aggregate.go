@@ -167,11 +167,7 @@ func (c *Collection) aggregateGroupSource(ctx context.Context, filter, spec Map,
 				return nil
 			}
 		}
-		indexes, err := c.indexesForState(s)
-		if err != nil {
-			return err
-		}
-		docs, err := filtered(s, c.name, filter, findOptions{}, operators, indexes)
+		docs, err := filtered(s, c.name, filter, findOptions{}, operators, c.queryIndexes())
 		if err != nil {
 			return err
 		}

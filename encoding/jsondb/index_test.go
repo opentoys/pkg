@@ -8,6 +8,7 @@ import (
 	"math/rand"
 	"path/filepath"
 	"reflect"
+	"sort"
 	"testing"
 )
 
@@ -695,4 +696,17 @@ func TestIndexCommitCanceledBeforeWrite(t *testing.T) {
 	if len(db.indexDefs) != 0 || db.total != 0 || db.failed {
 		t.Fatal("canceled commit changed database")
 	}
+}
+
+func (b *bitmap) contains(n uint32) bool {
+	c := b.chunks[uint16(n>>16)]
+	if c == nil {
+		return false
+	}
+	lo := uint16(n)
+	if c.words != nil {
+		return c.words[lo>>6]&(uint64(1)<<(lo&63)) != 0
+	}
+	p := sort.Search(len(c.array), func(i int) bool { return c.array[i] >= lo })
+	return p < len(c.array) && c.array[p] == lo
 }

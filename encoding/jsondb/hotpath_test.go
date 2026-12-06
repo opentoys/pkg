@@ -35,7 +35,7 @@ func TestRecordEnvelopeCompatibility(t *testing.T) {
 		payload := append([]byte{byte(len(name))}, []byte(name)...)
 		payload = append(payload, encoded...)
 		header := make([]byte, headerSize)
-		copy(header, magicV5[:])
+		copy(header, recordMagic[:])
 		binary.BigEndian.PutUint64(header[4:12], uint64(len(payload)))
 		binary.BigEndian.PutUint32(header[12:16], crc32.ChecksumIEEE(payload))
 		binary.BigEndian.PutUint32(header[16:20], crc32.ChecksumIEEE(header[:16]))

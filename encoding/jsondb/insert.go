@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"strings"
 )
 
 func (c *Collection) insertIncremental(ctx context.Context, docs []Map) error {
@@ -132,6 +133,11 @@ func normalizeDocument(doc Map) (Map, string, error) {
 	d, ok := v.(map[string]any)
 	if !ok || d == nil {
 		return nil, "", errors.New("jsondb: invalid document")
+	}
+	for field := range d {
+		if field == "" || strings.HasPrefix(field, Op) {
+			return nil, "", errors.New("jsondb: invalid document field")
+		}
 	}
 	id, exists := d[Id]
 	if !exists {

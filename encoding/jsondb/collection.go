@@ -48,11 +48,7 @@ func (c *Collection) Find(ctx context.Context, filter Map) ([]Map, error) {
 	}
 	var result []Map
 	err = c.read(ctx, func(s state) error {
-		indexes, e := c.indexesForState(s)
-		if e != nil {
-			return e
-		}
-		docs, e := filtered(s, c.name, query, o, c.operatorSnapshot(), indexes)
+		docs, e := filtered(s, c.name, query, o, c.operatorSnapshot(), c.queryIndexes())
 		if e != nil {
 			return e
 		}
@@ -60,8 +56,11 @@ func (c *Collection) Find(ctx context.Context, filter Map) ([]Map, error) {
 		if e != nil {
 			return e
 		}
-		projection, ok := filter[OpSelect].(Select)
-		include := ok && len(projection) > 0
+		projection := o.Projection
+		include := false
+		for _, visible := range projection {
+			include = include || visible
+		}
 		for _, d := range v.([]any) {
 			doc := d.(map[string]any)
 			for field := range doc {
