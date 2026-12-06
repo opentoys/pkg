@@ -1,0 +1,309 @@
+package docdb
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+)
+
+type ChangeOp uint8
+
+const (
+	Add ChangeOp = iota
+	Mod
+	Del
+)
+
+type Schema struct {
+	Fields  []Field
+	Indexes []Index
+}
+type Field struct {
+	Op       ChangeOp
+	Name     string
+	Type     FieldType
+	Required bool
+	Nullable bool
+}
+type Index struct {
+	Op    ChangeOp
+	Field string
+	Type  string
+}
+
+// Definitions intentionally omit change operations from the current schema.
+type fieldDef struct {
+	Name     string
+	Type     FieldType
+	Required bool
+	Nullable bool
+}
+type indexDef struct {
+	Field string
+	Type  string
+}
+type definition struct {
+	Name    string
+	Fields  []fieldDef
+	Indexes []indexDef
+}
+type collectionState struct {
+	definition
+	layout    *layout
+	rows      map[string][]byte
+	indexData *collectionIndexes
+	mappings  sync.Map
+}
+type schemaChange struct {
+	Name   string
+	Create *Schema       `json:",omitempty"`
+	Fields []fieldChange `json:",omitempty"`
+	Index  *indexChange  `json:",omitempty"`
+}
+
+// Log requests retain Op while current definitions do not.
+type fieldChange struct {
+	Op       ChangeOp
+	Name     string
+	Type     FieldType
+	Required bool
+	Nullable bool
+}
+type indexChange struct {
+	Op    ChangeOp
+	Field string
+	Type  string
+}
+
+func validName(s string) bool { return s != "" && !strings.HasPrefix(s, Op) }
+func fieldsOf(d definition) []Field {
+	out := make([]Field, len(d.Fields))
+	for i, f := range d.Fields {
+		out[i] = Field{Name: f.Name, Type: f.Type, Required: f.Required, Nullable: f.Nullable}
+	}
+	return out
+}
+func makeCollection(d definition, rows map[string][]byte) (*collectionState, error) {
+	if !validName(d.Name) {
+		return nil, errors.New("docdb: invalid collection name")
+	}
+	l, err := newLayout(fieldsOf(d))
+	if err != nil {
+		return nil, err
+	}
+	id := l.positions[Id]
+	if id == 0 {
+		return nil, errors.New("docdb: missing _id definition")
+	}
+	f := l.fields[id-1]
+	if f.Type != TypeString || !f.Required || f.Nullable {
+		return nil, errors.New("docdb: _id must be required non-null string")
+	}
+	c := &collectionState{definition: d, layout: l, rows: rows}
+	if c.rows == nil {
+		c.rows = map[string][]byte{}
+	}
+	for id, row := range rows {
+		if err := l.validate(row); err != nil {
+			return nil, err
+		}
+		v, _, err := l.value(row, l.positions[Id]-1)
+		if err != nil || v != id || id == "" {
+			return nil, errors.New("docdb: row _id mismatch")
+		}
+	}
+	err = buildIndexes(c)
+	return c, err
+}
+func createDefinition(name string, s Schema) (definition, error) {
+	d := definition{Name: name}
+	hasID := false
+	for _, f := range s.Fields {
+		if f.Op != Add {
+			return d, errors.New("docdb: Create accepts Add only")
+		}
+		hasID = hasID || f.Name == Id
+		d.Fields = append(d.Fields, fieldDef{f.Name, f.Type, f.Required, f.Nullable})
+	}
+	if !hasID {
+		d.Fields = append([]fieldDef{{Id, TypeString, true, false}}, d.Fields...)
+	}
+	for _, i := range s.Indexes {
+		if i.Op != Add {
+			return d, errors.New("docdb: Create accepts Add indexes only")
+		}
+		d.Indexes = append(d.Indexes, indexDef{i.Field, i.Type})
+	}
+	return d, nil
+}
+func changeDefinition(old *collectionState, change schemaChange) (*collectionState, error) {
+	if change.Create != nil {
+		if old != nil {
+			return nil, errors.New("docdb: collection already exists")
+		}
+		d, err := createDefinition(change.Name, *change.Create)
+		if err != nil {
+			return nil, err
+		}
+		return makeCollection(d, nil)
+	}
+	if old == nil {
+		return nil, errors.New("docdb: collection not created")
+	}
+	d := old.definition
+	d.Fields = append([]fieldDef(nil), d.Fields...)
+	d.Indexes = append([]indexDef(nil), d.Indexes...)
+	seen := map[string]bool{}
+	for _, f := range change.Fields {
+		if seen[f.Name] || f.Name == Id || !validName(f.Name) {
+			return nil, errors.New("docdb: duplicate or immutable field")
+		}
+		seen[f.Name] = true
+		pos := -1
+		for i, v := range d.Fields {
+			if v.Name == f.Name {
+				pos = i
+				break
+			}
+		}
+		switch f.Op {
+		case Add:
+			if pos >= 0 {
+				return nil, errors.New("docdb: field already exists")
+			}
+			if f.Required && len(old.rows) > 0 {
+				return nil, errors.New("docdb: cannot add required field with data")
+			}
+			d.Fields = append(d.Fields, fieldDef{f.Name, f.Type, f.Required, f.Nullable})
+		case Mod:
+			if pos < 0 {
+				return nil, errors.New("docdb: field missing")
+			}
+			if len(old.rows) > 0 && d.Fields[pos].Type != f.Type {
+				return nil, errors.New("docdb: cannot change type with data")
+			}
+			d.Fields[pos] = fieldDef{f.Name, f.Type, f.Required, f.Nullable}
+		case Del:
+			if pos < 0 {
+				return nil, errors.New("docdb: field missing")
+			}
+			for _, idx := range d.Indexes {
+				if idx.Field == f.Name {
+					return nil, errors.New("docdb: remove index before field")
+				}
+			}
+			d.Fields = append(d.Fields[:pos], d.Fields[pos+1:]...)
+		default:
+			return nil, errors.New("docdb: invalid field operation")
+		}
+	}
+	if i := change.Index; i != nil {
+		if i.Field == Id {
+			return nil, errors.New("docdb: immutable _id index")
+		}
+		pos := -1
+		for n, v := range d.Indexes {
+			if v.Field == i.Field {
+				pos = n
+				break
+			}
+		}
+		switch i.Op {
+		case Add:
+			if pos >= 0 {
+				return nil, errors.New("docdb: index exists")
+			}
+			d.Indexes = append(d.Indexes, indexDef{i.Field, i.Type})
+		case Mod:
+			if pos < 0 {
+				return nil, errors.New("docdb: index missing")
+			}
+			d.Indexes[pos] = indexDef{i.Field, i.Type}
+		case Del:
+			if pos < 0 {
+				return nil, errors.New("docdb: index missing")
+			}
+			d.Indexes = append(d.Indexes[:pos], d.Indexes[pos+1:]...)
+		default:
+			return nil, errors.New("docdb: invalid index operation")
+		}
+	}
+	l, err := newLayout(fieldsOf(d))
+	if err != nil {
+		return nil, err
+	}
+	rows := make(map[string][]byte, len(old.rows))
+	for id, row := range old.rows {
+		rows[id], err = l.encodeWith(func(i int) (any, bool, error) {
+			pos := old.layout.positions[l.fields[i].Name]
+			if pos == 0 {
+				return nil, false, nil
+			}
+			return old.layout.value(row, pos-1)
+		})
+		if err != nil {
+			return nil, err
+		}
+	}
+	return makeCollection(d, rows)
+}
+func (c *Collection) schemaWrite(ctx context.Context, change schemaChange) error {
+	if c.tx != nil {
+		return errors.New("docdb: schema management in transaction")
+	}
+	if err := checkContext(ctx); err != nil {
+		return err
+	}
+	c.db.mu.Lock()
+	defer c.db.mu.Unlock()
+	if err := c.db.check(); err != nil {
+		return err
+	}
+	next, err := changeDefinition(c.db.data[c.name], change)
+	if err != nil {
+		return err
+	}
+	batch := aofBatch{Schema: &change}
+	n, err := c.db.appendBatch(ctx, batch)
+	if err != nil {
+		return err
+	}
+	c.db.data[c.name] = next
+	c.db.finishWrite(n, c.db.live+int64(n))
+	return nil
+}
+func (c *Collection) Create(ctx context.Context, s Schema) error {
+	return c.schemaWrite(ctx, schemaChange{Name: c.name, Create: &s})
+}
+func (c *Collection) Alter(ctx context.Context, fields []Field) error {
+	if len(fields) == 0 {
+		return errors.New("docdb: empty Alter")
+	}
+	changes := make([]fieldChange, len(fields))
+	for i, f := range fields {
+		changes[i] = fieldChange(f)
+	}
+	return c.schemaWrite(ctx, schemaChange{Name: c.name, Fields: changes})
+}
+func (c *Collection) Index(ctx context.Context, i Index) error {
+	return c.schemaWrite(ctx, schemaChange{Name: c.name, Index: &indexChange{i.Op, i.Field, i.Type}})
+}
+func (c *Collection) Indexes(ctx context.Context) ([]Index, error) {
+	var out []Index
+	err := c.read(ctx, func(s *collectionState) error {
+		out = make([]Index, len(s.Indexes))
+		for n, i := range s.Indexes {
+			out[n] = Index{Field: i.Field, Type: i.Type}
+		}
+		return nil
+	})
+	return out, err
+}
+func checkContext(ctx context.Context) error {
+	if ctx == nil {
+		return fmt.Errorf("docdb: nil context")
+	}
+	return ctx.Err()
+}

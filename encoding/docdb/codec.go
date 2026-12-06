@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"hash/crc32"
 	"io"
-	"math"
 	"reflect"
 )
 
@@ -58,8 +57,8 @@ func (s JsonZip) Unmarshal(data []byte, v any) (e error) {
 	return json.Unmarshal(buf, v)
 }
 
-// Codec serializes database records. Implementations must preserve the JSON
-// data model, including float64 numbers and map[string]any objects.
+// Codec serializes database records. Implementations must round-trip the supplied typed log and snapshot structs,
+// including []byte rows, without changing their contents.
 type Codec interface {
 	Marshal(any) ([]byte, error)
 	Unmarshal([]byte, any) error
@@ -101,32 +100,7 @@ func registerCodec(db *DB, name string, codec Codec) {
 	db.codecs[name] = codec
 }
 
-func validCodecValue(v any) bool {
-	switch v := v.(type) {
-	case nil, bool, string:
-		return true
-	case float64:
-		return !math.IsNaN(v) && !math.IsInf(v, 0)
-	case []any:
-		for _, x := range v {
-			if !validCodecValue(x) {
-				return false
-			}
-		}
-		return true
-	case map[string]any:
-		for _, x := range v {
-			if !validCodecValue(x) {
-				return false
-			}
-		}
-		return true
-	default:
-		return false
-	}
-}
-
-var recordMagic = [4]byte{'J', 'D', 'B', 4}
+var recordMagic = [4]byte{'D', 'D', 'B', 1}
 
 type codecRecord struct {
 	Batch    *aofBatch

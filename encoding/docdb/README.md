@@ -1,441 +1,341 @@
 # docdb
 
-单文件嵌入式 JSON 文档数据库，仅依赖 Go 标准库。文档和索引驻留内存；每个文件限一个进程、一个 DB 实例打开，不提供文件锁。
+单文件、显式 Schema 的内存文档数据库。提交记录和事务暂存保存二进制行，
+日志负责持久化；查询、排序、索引和源数据聚合按 Schema 直接读取字段槽位。
+只使用 Go 标准库，需要 Go 1.22 或更高版本。
 
-[快速开始](#快速开始) · [配置与编码器](#配置与编码器) · [文档操作](#文档操作) · [查询](#查询) · [索引](#索引) · [聚合](#聚合) · [事务](#事务) · [存储与恢复](#存储与恢复)
+## 创建与查询
 
-## 快速开始
-
-完整程序；在空目录运行。后续片段放入返回 error 的函数，沿用 ctx、db、users，按需导入 context、fmt、strings 和 docdb。
+`Collection(name)` 只获取句柄。新集合必须先 `Create`；未创建集合上的数据操作返回错误。
+已有数据库重开后直接使用集合句柄，无需再次创建。
 
 ```go
-package main
-
 import (
     "context"
-    "fmt"
-    "log"
-
     "github.com/opentoys/pkg/encoding/docdb"
 )
 
-func main() {
-    if err := run(); err != nil {
-        log.Fatal(err)
-    }
-}
+ctx := context.Background()
+db, err := docdb.Open("data.db")
+if err != nil { return err }
+defer db.Close()
 
-func run() (err error) {
-    db, err := docdb.Open("data.jdb")
-    if err != nil {
-        return err
-    }
-    defer func() {
-        if closeErr := db.Close(); err == nil {
-            err = closeErr
-        }
-    }()
-    ctx := context.Background()
-    users := db.Collection("users")
-    if err := users.Insert(ctx,
-        docdb.Map{"_id": "alice", "name": "Alice", "age": 20, "team": "go"},
-        docdb.Map{"_id": "bob", "name": "Bob", "age": 25, "team": "go"},
-    ); err != nil {
-        return err
-    }
-    rows, err := users.Find(ctx, docdb.Map{
-        "age": docdb.Map{docdb.OpGte: 18},
-        docdb.OpSort: docdb.Map{"age": docdb.OpDesc},
-        docdb.OpSelect: docdb.Select{"name": true, "age": true},
-        docdb.OpLimit: 10,
-    })
-    if err != nil {
-        return err
-    }
-    fmt.Println(rows)
-    return nil
-}
-```
-
-## 配置与编码器
-
-默认 JSON；压实阈值默认 0.5，必须为有限数且位于 (0,1)。nil Option 返回错误。所有 ctx 参数必须非 nil。
-
-```go
-// JsonZip：不超过 8 KiB 的 JSON 加未压缩标记保存，更大的 JSON 使用 gzip。
-// 该片段独立打开另一个数据库文件。
-archive, err := docdb.Open("archive.jdb",
-    docdb.WithCompactionThreshold(0.8),
-    docdb.WithCodec("jsonzip", docdb.JsonZip{}),
-)
-if err != nil {
-    return err
-}
-if err := archive.Collection("events").Insert(ctx,
-    docdb.Map{"event": "created"},
-); err != nil {
-    archive.Close()
-    return err
-}
-if err := archive.Close(); err != nil {
-    return err
-}
-
-// 读取旧 jsonzip 记录，新记录改用默认 JSON。
-archive, err = docdb.Open("archive.jdb",
-    docdb.WithCodecDecoder("jsonzip", docdb.JsonZip{}),
-)
-if err != nil {
-    return err
-}
-if err := archive.Compact(); err != nil {
-    archive.Close()
-    return err
-}
-return archive.Close()
-```
-
-自定义编码器实现以下接口。名称写入记录，重开时必须注册；名称非空、最长 255 字节，json 保留且名称不能重复，nil 和带类型的 nil 编码器无效。改变编码内容时使用新名称。
-
-```go
-// 顶层声明示例；需要导入 encoding/json。
-type customCodec struct{}
-
-func (customCodec) Marshal(v any) ([]byte, error) {
-    return json.Marshal(v)
-}
-
-func (customCodec) Unmarshal(data []byte, v any) error {
-    return json.Unmarshal(data, v)
-}
-
-var _ docdb.Codec = customCodec{}
-
-func openCustom(path string) (*docdb.DB, error) {
-    return docdb.Open(path, docdb.WithCodec("custom-v1", customCodec{}))
-}
-```
-
-Codec 只处理落盘记录和快照，内存仍是 Map。它须往返完整记录，保留 float64、map[string]any、[]any、string、bool、nil；gob 需注册接口中的具体类型。压实比例按 JSON 大小估算。
-
-```mermaid
-flowchart LR
-    DOC["内存 Map 文档和索引"] --> OP["逻辑增量 / 完整快照"]
-    OP --> CODEC["默认 JSON / 自定义 Codec"]
-    CODEC --> FILE["版本 4 / 长度 / 校验和 / 编码器名称 / 内容"]
-    FILE --> DECODE["按名称解码并重放"]
-    DECODE --> DOC
-```
-
-## 文档操作
-
-Map 是 map[string]any，Select 是 map[string]bool。输入、结果均经 JSON 深拷贝，数字为 float64。新文档的顶层字段名不能为空或以 $ 开头；嵌套对象不受此限，点号是字面字符。已有文件仍可读取。
-
-```go
-// _id 缺省时生成；不会回写输入 Map；显式值必须为非空字符串。
-doc := docdb.Map{"name": "Carol", "age": 30}
-if err := users.Insert(ctx, doc); err != nil {
-    return err
-}
-fmt.Println(doc["_id"]) // nil
-
-// 同批插入原子提交；任何主键或唯一索引冲突使整批失败。
-if err := users.Insert(ctx,
-    docdb.Map{"_id": "dave", "age": 18},
-    docdb.Map{"_id": "erin", "age": 19},
-); err != nil {
-    return err
-}
-
-// 普通赋值与操作符都按顶层字段指定；_id 禁止修改。
-n, err := users.Update(ctx, docdb.Map{"_id": "alice"}, docdb.Map{
-    "age": docdb.Map{docdb.OpInc: 1}, // 缺失时从 0 开始
-    "credits": docdb.Map{docdb.OpDcr: 2},
-    "active": true,
-    "obsolete": docdb.Map{docdb.OpUnset: true}, // 参数值被忽略
-    "settings": docdb.Map{docdb.OpSet: docdb.Map{"$flag": true}},
+users := db.Collection("users")
+err = users.Create(ctx, docdb.Schema{
+    Fields: []docdb.Field{
+        {Name: "_id", Type: docdb.TypeString, Required: true},
+        {Name: "age", Type: docdb.TypeInt},
+        {Name: "name", Type: docdb.TypeString, Nullable: true},
+    },
+    Indexes: []docdb.Index{
+        {Field: "age", Type: docdb.IndexSkipTable},
+    },
 })
-if err != nil {
-    return err
-}
-fmt.Println("matched:", n)
+if err != nil { return err }
 
-// Update、Delete 默认处理全部匹配项，分别批量原子提交。
-// 空过滤器匹配所有文档；空更新对象返回错误。
-n, err = users.Delete(ctx, docdb.Map{"active": false})
-if err != nil {
-    return err
+type User struct {
+    ID   string  `docdb:"_id"`
+    Age  int     `docdb:"age"`
+    Name *string `docdb:"name"`
 }
-fmt.Println("deleted:", n)
+name := "Ada"
+err = users.Insert(ctx,
+    User{ID: "ada", Age: 28, Name: &name},
+    docdb.Map{"age": 17}, // 未提供 _id，自动生成随机 string
+)
+if err != nil { return err }
+
+var adults []User
+err = users.Filter(docdb.Map{
+    "age": docdb.Map{docdb.OpGte: 18},
+    docdb.OpSort: docdb.Map{"age": docdb.OpDesc},
+    docdb.OpLimit: 10,
+}).Find(ctx, &adults)
+if err != nil { return err }
 ```
 
-## 查询
+运行完整示例：`go run ./encoding/docdb/cmd`。示例创建临时数据库并在退出时清理。
+生产程序应检查 `Close` 的返回错误。
 
-同一对象内条件取 AND；大小比较仅支持同类型数字或字符串。$in/$nin 比较完整值，不自动遍历数组。未知操作符及非法参数返回错误。
+## Schema 与约束
 
 ```go
-filters := []docdb.Map{
-    {"age": 20},
-    {"age": docdb.Map{docdb.OpEq: 20}},
-    {"status": docdb.Map{docdb.OpNe: "disabled"}}, // 包含字段缺失
-    {"age": docdb.Map{docdb.OpGt: 18, docdb.OpLte: 65}},
-    {"age": docdb.Map{docdb.OpGte: 18, docdb.OpLt: 65}},
-    {"status": docdb.Map{docdb.OpIn: []any{"active", "pending"}}},
-    {"status": docdb.Map{docdb.OpNin: []any{"disabled"}}}, // 包含缺失
-    {"name": docdb.Map{docdb.OpRegex: "^A"}}, // Go 正则表达式
-    {"name": docdb.Map{docdb.OpType: "string"}},
-    {"email": docdb.Map{docdb.OpExists: true}}, // 包含 null
-    {"email": docdb.Map{docdb.OpExists: false}}, // 仅字段缺失
-    {"tags": docdb.Map{docdb.OpSize: 2}},
-    {"tags": docdb.Map{docdb.OpSize: docdb.Map{docdb.OpGt: 2}}},
-    {"tags": docdb.Map{docdb.OpInclude: "go"}},
-    {"tags": docdb.Map{docdb.OpInclude: docdb.Map{docdb.OpRegex: "^go"}}},
-    {"age": docdb.Map{docdb.OpNot: docdb.Map{docdb.OpGte: 18}}},
-    {docdb.OpAnd: []docdb.Map{{"active": true}, {"team": "go"}}},
-    {docdb.OpOr: []docdb.Map{{"role": "admin"}, {"active": true}}},
-    {docdb.OpNor: []docdb.Map{{"role": "admin"}, {"active": true}}},
+type ChangeOp uint8
+const (
+    Add ChangeOp = iota // 零值，Create 中只能使用 Add
+    Mod
+    Del
+)
+type Schema struct {
+    Fields  []Field
+    Indexes []Index
 }
-for _, filter := range filters {
-    rows, err := users.Find(ctx, filter)
-    if err != nil {
-        return err
-    }
-    fmt.Println(rows)
+type Field struct {
+    Op       ChangeOp
+    Name     string
+    Type     FieldType
+    Required bool
+    Nullable bool
+}
+type Index struct {
+    Op    ChangeOp
+    Field string
+    Type  string
 }
 ```
 
-$type 支持 null、string、number/double、bool/boolean、object、array；缺失字段不匹配。逻辑数组必须非空；$size 接受非负整数或大小比较组合；$include 仅匹配数组元素。过滤条件也适用于 Update、Delete 和聚合 $match。
+集合持久化定义仅包含 `Name`、`Fields`、`Indexes`。Name 来自句柄。
+当前字段和索引定义不保存 Op；变更日志保存请求的 Op。
+没有 Schema 版本、类型推断或自动迁移。
 
-### 排序分页与投影
+字段和集合名称不能为空或以 `$` 开头，字段名大小写精确匹配。
+重复字段、非法类型、重复创建集合都会失败。
+未声明 `_id` 时自动补在首位，类型为必填、不可 null 的 string。
+显式 `_id` 必须具有相同约束，输入中缺省时仍会自动生成；显式空字符串无效。
+`_id` 字段和内置索引都不能修改或删除。
 
-这些选项仅用于 Find。多排序字段按字段名字典序确定优先级，同值按 _id 升序。投影在筛选、排序和分页之后执行，_id 没有隐式保留规则。
+| 约束 | 缺失 | null | 有值 |
+| --- | --- | --- | --- |
+| 默认可选、不可 null | 允许 | 拒绝 | 校验类型 |
+| Required | 拒绝 | 取决于 Nullable | 校验类型 |
+| Nullable | 取决于 Required | 允许 | 校验类型 |
 
 ```go
-rows, err := users.Find(ctx, docdb.Map{
-    "active": true,
-    docdb.OpSort: docdb.Map{"age": docdb.OpDesc}, // false 或 -1 降序
-    docdb.OpSkip: 0,
-    docdb.OpLimit: 10, // 非负整数；0 表示无限制
+// 批次全部成功才发布；失败保留原 Schema、行和索引。
+err = users.Alter(ctx, []docdb.Field{
+    {Name: "photo", Type: docdb.TypeBytes, Nullable: true},
+    {Op: docdb.Mod, Name: "name", Type: docdb.TypeString, Nullable: true},
+})
+```
+
+Add 追加末尾，Mod 按 Name 定位并保持位置，Del 删除。
+同一批次禁止重复操作一个字段。Mod 不能改名。
+有记录时不允许改变 Type 或新增必填字段；修改 Required、Nullable 必须通过现有数据校验。
+新增可选字段在已有记录中保持缺失。删除字段前必须先删除它的用户索引。
+
+## 支持的类型与二进制布局
+
+| FieldType | 返回 Go 类型 | 槽位字节数 |
+| --- | --- | --- |
+| TypeInt / TypeUint | int / uint | 8 |
+| TypeInt8 / TypeUint8 | int8 / uint8 | 1 |
+| TypeInt16 / TypeUint16 | int16 / uint16 | 2 |
+| TypeInt32 / TypeUint32 | int32 / uint32 | 4 |
+| TypeInt64 / TypeUint64 | int64 / uint64 | 8 |
+| TypeFloat32 / TypeFloat64 | float32 / float64 | 4 / 8 |
+| TypeBool | bool | 1 |
+| TypeString | string | 8，offset + length |
+| TypeBytes | []byte | 8，offset + length |
+
+不支持 uintptr、嵌套对象、通用数组或切片字段。
+`[]byte(nil)` 输入表示 null，非 nil 空切片表示空 bytes。
+缺失、null、零值分别编码；bytes 不隐式当成通用数组。
+
+```text
+一行 []byte
+┌─────────────────┬─────────────────────────┬─────────────────┐
+│ 每字段 2 bit 状态 │ 固定槽位，按 Schema 排列 │ string/bytes 内容│
+└─────────────────┴─────────────────────────┴─────────────────┘
+ 00 缺失             小端整数、float、bool      原始字节
+ 01 null             或 uint32 offset/length    无字段名/类型
+ 10 有值             offset 相对行起点          无 Schema 版本
+ 11 非法
+```
+
+布局按集合定义预计算。长度和偏移必须在 uint32 范围内。
+读取会检查状态、边界、布尔值、有限浮点和紧凑变长区；损坏行返回错误。
+固定字段更新复制原行再修改槽位；变长字段更新重新编码为紧凑行。
+Schema 变更重新构建行和索引，在日志同步成功后一起替换。
+
+数值输入允许精确转换，存储及 Map 返回类型由 Schema 决定。
+例如 int8 字段接受 `127.0`，拒绝 `128`、`1.1`；float32 拒绝不可精确表示的 float64 `0.1`。
+拒绝 NaN、Inf、溢出和精度损失。
+整数比较不经过 float64，能区分 `int64(1<<53)` 和 `int64(1<<53+1)`。
+
+## 结构体与 Map
+
+Insert 接受结构体、结构体指针和 `Map`，一批中可以混用。
+切片不会自动展开；已有 `[]Map` 请逐条转入 `[]any` 后使用 `values...`。
+未知字段、nil 文档、重复标签映射、非法类型或约束冲突使整批失败。
+
+结构体只处理导出字段。`docdb:"name"` 改名，`docdb:"-"` 忽略；
+没有标签时使用 Go 字段名。匿名嵌入字段不展开，不支持 `omitempty`。
+支持指向受支持类型的单层指针表示 null。
+
+Find 仅支持非 nil 的 `*[]T`、`*[]*T`、`*[]Map`，T 为结构体。
+不支持单结构体或单 Map 目标。
+结构体可以只声明部分 Schema 字段，声明不存在的字段则报错。
+缺失、null、未投影字段输出零值，指针输出 nil；Map 保留缺失和 null 的区别。
+结构体直接从 bytes 写入，全部成功后才替换目标切片；无结果返回非 nil 空切片。
+字符串、bytes、过滤条件和自定义操作符参数与内部存储隔离。
+
+结构体字段元数据按 reflect.Type 全局缓存；Schema 到目标类型的映射按集合缓存。
+Schema 替换时同时替换映射缓存，支持并发读取，不使用 unsafe。
+
+## 过滤、排序与投影
+
+Filter 在构造时复制条件，验证错误在 Find 返回；查询对象不改变集合。
+Update、Delete 直接接受过滤 Map，不接受分页或投影选项。
+
+| 条件 | 操作符 |
+| --- | --- |
+| 比较 | OpEq、OpNe、OpGt、OpGte、OpLt、OpLte |
+| 集合条件 | OpIn、OpNin，参数为查询值数组 |
+| 字段 | OpExists、OpType、OpRegex |
+| 逻辑 | OpAnd、OpOr、OpNor，参数为过滤数组；字段上的 OpNot |
+| 查询选项 | OpSelect、OpSort、OpSkip、OpLimit |
+
+```go
+var rows []docdb.Map
+err = users.Filter(docdb.Map{
+    docdb.OpAnd: []docdb.Map{
+        {"age": docdb.Map{docdb.OpGte: 18}},
+        {"name": docdb.Map{docdb.OpRegex: "^A"}},
+    },
     docdb.OpSelect: docdb.Select{"name": true, "age": true},
-})
-if err != nil {
-    return err
-}
-fmt.Println(rows)
-
-// OpAsc=true 或 1 升序；全 false 表示排除，其他字段保留。
-rows, err = users.Find(ctx, docdb.Map{
-    docdb.OpSort: docdb.Map{"age": docdb.OpAsc},
-    docdb.OpSelect: docdb.Map{"password": false},
-})
-if err != nil {
-    return err
-}
-fmt.Println(rows)
-
-// 任意 true 表示包含模式；混合配置只保留 true 字段。
-// nil 或空 Select 返回全部字段；不存在字段忽略。
-// Select、普通 Map 均可；非对象或非布尔字段值返回错误。
-rows, err = users.Find(ctx, docdb.Map{
-    docdb.OpSelect: docdb.Select{"name": true, "password": false},
-})
-if err != nil {
-    return err
-}
-fmt.Println(rows)
+    docdb.OpSort: docdb.Map{"age": -1},
+}).Find(ctx, &rows)
 ```
 
-### 自定义操作符
+有 true 的投影只包含显式 true 字段；全 false 投影仅排除所列字段。
+多字段排序按字段名字典序决定优先级，同值按 `_id` 升序；可用 true/false 或 1/-1 指定方向。
+Skip、Limit 为非负整数，Find 的 Limit=0 表示不限制。
+`$type` 只接受表中的类型字符串及 `null`，按实际存储类型匹配。
+查询表达式最多嵌套 100 层，循环条件返回错误。
 
-注册限当前 DB，重开需重新注册；名称以 $ 开头，不得重复或使用内置名称。参数是隔离副本；回调可并发执行，须保证线程安全，且不要在回调中操作同一个数据库。
-
-```go
-err := db.RegisterOperator("$startsWith", func(value any, exists bool, operand any) (bool, error) {
-    prefix, ok := operand.(string)
-    if !ok {
-        return false, fmt.Errorf("$startsWith requires a string")
-    }
-    text, ok := value.(string)
-    return exists && ok && strings.HasPrefix(text, prefix), nil
-})
-if err != nil {
-    return err
-}
-rows, err := users.Find(ctx, docdb.Map{
-    "name": docdb.Map{"$startsWith": "Al"},
-})
-if err != nil {
-    return err
-}
-fmt.Println(rows)
-```
-
-回调仅在处理实际文档时运行，错误会终止查询或写入；空集合不验证回调参数。也支持 $not、$include 和 $match。注册自定义操作符后查询回退扫描，保留回调错误行为。
+可用 `db.RegisterOperator("$custom", fn)` 注册自定义字段谓词。
+谓词签名为 `func(value any, exists bool, operand any) (bool, error)`。
+不能覆盖内置操作符；自定义谓词接收隔离的原生类型值，返回错误会终止查询。
+回调在集合读取期间执行，应避免重入数据库写操作。
 
 ## 索引
 
-单个顶层字段可建多种索引。内置 _id 跳表不在 Indexes 中列出且不能删除；事务句柄不支持索引管理。索引定义落盘，内容驻留内存，打开时重建，写入时增量维护。
+每字段最多一个用户索引，内置 `_id` 索引不在 `Indexes(ctx)` 结果中。
+
+| 类型 | 实现与用途 |
+| --- | --- |
+| IndexHashTable | 等值哈希表 |
+| IndexSkipTable | 有序键跳表，等值和范围 |
+| IndexUnique | 有唯一约束的有序跳表 |
+| IndexInvertedRoaring | 稀疏/稠密位图容器，等值查询 |
 
 ```go
-for _, index := range []docdb.Index{
-    {Field: "email", Type: docdb.IndexHashTable},
-    {Field: "age", Type: docdb.IndexSkipTable},
-    {Field: "team", Type: docdb.IndexInvertedRoaring},
-    {Field: "username", Type: docdb.IndexUnique},
-} {
-    if err := users.CreateIndex(ctx, index.Field, index.Type); err != nil {
+err = users.Index(ctx, docdb.Index{Field: "name", Type: docdb.IndexHashTable})
+err = users.Index(ctx, docdb.Index{Op: docdb.Mod, Field: "name", Type: docdb.IndexUnique})
+indexes, err := users.Indexes(ctx)
+err = users.Index(ctx, docdb.Index{Op: docdb.Del, Field: "name"})
+```
+
+Mod、Del 仅按 Field 定位。Mod 先构建替代索引，唯一值冲突时保留原索引。
+缺失字段不进入索引；null 是一个实际索引值，唯一索引中最多允许一个 null。
+bytes 使用内容索引，数值键使用保留排序和精度的编码。
+简单字段条件使用候选集，其他条件回退到扫描；结果仍由过滤器检查。
+
+## 更新、删除与事务
+
+```go
+n, err := users.Update(ctx, docdb.Map{"_id": "ada"}, docdb.Map{
+    "age": docdb.Map{docdb.OpInc: 1},
+    "name": docdb.Map{docdb.OpSet: "Ada Lovelace"},
+})
+n, err = users.Delete(ctx, docdb.Map{"age": docdb.Map{docdb.OpLt: 18}})
+```
+
+支持直接赋值、OpSet、OpUnset、OpInc、OpDcr。一个字段最多一个更新操作符。
+整数增减检查溢出；缺失的数值字段从零开始，null 不能参与增减。
+不能更新 `_id`。每次批量操作均原子发布。
+
+```go
+err = db.Transaction(ctx, func(tx *docdb.Tx) error {
+    if _, err := tx.Collection("users").Update(ctx,
+        docdb.Map{"_id": "ada"}, docdb.Map{"age": 30}); err != nil {
         return err
     }
-}
-indexes, err := users.Indexes(ctx)
-if err != nil {
-    return err
-}
-fmt.Println(indexes)
-if err := users.DropIndex(ctx, "age", docdb.IndexSkipTable); err != nil {
-    return err
-}
+    return tx.Collection("events").Insert(ctx, docdb.Map{"message": "updated"})
+})
 ```
 
-Unique 按完整 JSON 值约束：缺失不参与，null 最多一个，对象键顺序无关。创建检查已有数据，事务提交检查最终状态。重复建索引、删除不存在索引返回错误。
-
-```mermaid
-flowchart TD
-    Q["查询条件"] --> MODE{"事务视图或有自定义操作符？"}
-    MODE -->|"是"| SCAN["扫描"]
-    MODE -->|"否"| IDX{"可用索引？"}
-    IDX -->|"hash / roaring"| EQ["标量相等 / in 候选"]
-    IDX -->|"skip / unique"| RANGE["数字或字符串相等 / in / 范围候选"]
-    IDX -->|"无"| SCAN
-    EQ --> MATCH["匹配器再次验证"]
-    RANGE --> MATCH
-    SCAN --> MATCH
-    MATCH --> RESULT["排序 / 分页 / 投影 / 结果副本"]
-```
-
-多字段及 $and 可交集候选；$or 仅在各分支都有候选集时用索引。不支持复合索引。
+事务涉及的集合都须事先 Create。事务暂存 bytes，查询和聚合能看到暂存结果。
+跨集合提交共用一条数据日志；回调错误、取消、唯一约束或写入失败都不发布暂存数据。
+唯一约束在事务提交时校验，允许在事务中交换两个记录的唯一值。
+事务持有数据库写锁；不要在回调内调用普通 DB 句柄。
+也可手动 `Begin(ctx)`，随后 `Commit()` 或 `Rollback()`。
+Schema 的 Create、Alter、Index 不支持事务句柄。
 
 ## 聚合
 
-阶段按顺序执行；空管道返回全部文档。$sort 仅一个字段且方向为 1/-1；$skip 允许 0，$limit 必须大于 0，与 Find 不同。
+有序管道支持 OpMatch、OpGroup、OpSort、OpSkip、OpLimit。
+源数据 match/group 直接读行槽位，后续阶段使用聚合结果 Map。
+纯 count 分组保留直接读取集合长度的优化。
 
 ```go
-groups, err := users.Aggregate(ctx, []docdb.Map{
+rows, err := users.Aggregate(ctx, []docdb.Map{
     {docdb.OpMatch: docdb.Map{"age": docdb.Map{docdb.OpGte: 18}}},
     {docdb.OpGroup: docdb.Map{
-        "_id": "$team", // nil 表示全部归为一组
-        "count": docdb.Map{docdb.OpCount: docdb.Map{}},
-        "total": docdb.Map{docdb.OpSum: "$age"},
-        "average": docdb.Map{docdb.OpAvg: "$age"},
-        "min": docdb.Map{docdb.OpMin: "$age"},
-        "max": docdb.Map{docdb.OpMax: "$age"},
-    }},
-    {docdb.OpSort: docdb.Map{"count": -1}},
-    {docdb.OpSkip: 0},
-    {docdb.OpLimit: 10},
-})
-if err != nil {
-    return err
-}
-fmt.Println(groups)
-
-// $sum: 1 也能计数；其他数值累加器接受字段引用或数值常量。
-counts, err := users.Aggregate(ctx, []docdb.Map{
-    {docdb.OpGroup: docdb.Map{
         "_id": nil,
-        "count": docdb.Map{docdb.OpSum: 1},
+        "total": docdb.Map{docdb.OpCount: docdb.Map{}},
+        "ages": docdb.Map{docdb.OpSum: "$age"},
+        "average": docdb.Map{docdb.OpAvg: "$age"},
     }},
 })
-if err != nil {
-    return err
-}
-fmt.Println(counts)
 ```
 
-累加器跳过缺失/null，遇到其他非数值报错；无有效值时 sum 为 0，avg/min/max 为 null。无匹配文档返回空列表。仅支持上述阶段和顶层字段引用，不支持其他 MongoDB 表达式。
+分组 `_id` 接受 nil 或 `$field`；累加器支持字段引用或数值常量。
+Count 返回 int64；Sum 按源类型使用 int64、uint64 或 float64，并检查溢出。
+Avg 返回 float64，Min/Max 保留源数值类型。缺失和 null 不参与数值累加。
+不同数值类别的聚合结果再次合并求和时返回错误。
+聚合 Limit 必须大于零。
+
+## 日志、快照与故障
 
 ```mermaid
 flowchart LR
-    SOURCE["集合快照"] --> FILTER["match 筛选"]
-    FILTER --> GROUP["group 分组及累加"]
-    GROUP --> SORT["sort 排序"]
-    SORT --> PAGE["skip / limit"]
-    PAGE --> OUT["结果 Map"]
+    A[Create / Alter / Index] --> B[校验并构建新布局、行和索引]
+    B --> C[Schema 变更日志：保留 Op]
+    D[数据写入 / 跨集合事务] --> E[校验并暂存二进制行]
+    E --> F[数据日志：携带 bytes]
+    C --> G[Codec 编码 + 长度 + CRC]
+    F --> G
+    G --> H[Write + Sync]
+    H --> I[一起发布内存状态]
+    I --> J[Compact：当前完整定义 + rows]
+    J --> K[临时文件 Sync、Rename、目录 Sync]
+    L[Open] --> M[按日志顺序重放 Schema 和数据]
 ```
 
-## 事务
-
-回调事务跨集合原子提交，错误或 panic 回滚；生命周期由库管理，回调中不能手动 Commit/Rollback，事务对象不能逃逸或并发使用。
+格式标识为 `DDB` 加格式字节 `1`，保留长度与头部/载荷 CRC 封装。
+这个字节是文件格式标识，与 Schema 版本无关。
+默认 Codec 为 JSON，行的 `[]byte` 在日志和快照中编码为 Base64，字段本身不会经过 JSON 转换。
+尾部不完整记录可截断恢复；完整但校验错误、行损坏或 Schema 日志非法则返回错误。
 
 ```go
-err := db.Transaction(ctx, func(tx *docdb.Tx) error {
-    if err := tx.Collection("users").Insert(ctx,
-        docdb.Map{"_id": "carol", "age": 30},
-    ); err != nil {
-        return err
-    }
-    return tx.Collection("audit").Insert(ctx,
-        docdb.Map{"event": "created carol"},
-    )
-})
-if err != nil {
-    return err
-}
+db, err := docdb.Open("data.db",
+    docdb.WithCodec("zip", docdb.JsonZip{}),
+    docdb.WithCompactionThreshold(0.5),
+)
 ```
 
-Begin 持有数据库独占锁至结束；context 取消也必须释放事务。事务期间仅用 tx.Collection，同 DB 其他操作会等待；提交/回滚后再次结束事务返回错误。
+`Codec` 提供 `Marshal(any) ([]byte, error)` 和 `Unmarshal([]byte, any) error`。
+自定义实现须完整往返传入的类型化日志/快照结构，包括 bytes。
+每次重开都必须注册文件用过的 Codec；`WithCodecDecoder` 只注册读端，
+不改变新日志的默认 JSON 写入格式。JsonZip 会压缩大于 8 KiB 的 JSON 记录。
 
-```go
-tx, err := db.Begin(ctx)
-if err != nil {
-    return err
-}
-defer tx.Rollback() // 成功提交后返回的“事务已结束”错误在此忽略。
-if _, err := tx.Collection("users").Update(ctx,
-    docdb.Map{"_id": "alice"},
-    docdb.Map{"age": docdb.Map{docdb.OpInc: 1}},
-); err != nil {
-    return err
-}
-if err := tx.Collection("audit").Insert(ctx,
-    docdb.Map{"event": "updated alice"},
-); err != nil {
-    return err
-}
-return tx.Commit()
+文件大于 32 MiB 且过期比例达到阈值时尝试自动压实，也可显式 `db.Compact()`。
+压实保存完整当前 Schema、全部行和用户索引定义，重开时重建索引。
+写入或 Sync 失败后拒绝继续写，保留已发布内存供读取，应关闭并重开以确认磁盘结果。
+与一般 WAL 一样，Sync 返回错误不能证明对应字节一定没有落盘。
+自动压实失败不撤销已成功提交的数据。
+
+## 验证
+
+```sh
+go test ./encoding/docdb/...
+go test -race ./encoding/docdb/...
+go vet ./encoding/docdb/...
+staticcheck ./encoding/docdb/...
+DOCDB_BENCH=1 go test ./encoding/docdb -run '^TestStorageBenchmark$' -v -count=1
 ```
 
-```mermaid
-flowchart TD
-    BEGIN["Begin 独占锁"] --> STAGE["事务暂存 / 批量校验"]
-    STAGE --> CHECK{"context / 唯一约束有效？"}
-    CHECK -->|"否"| ROLLBACK["丢弃暂存并解锁"]
-    CHECK -->|"是"| WRITE["追加增量记录并 Sync"]
-    WRITE -->|"成功"| PUBLISH["发布文档和索引 / 解锁"]
-    WRITE -->|"失败"| FAIL["不发布内存 / 解锁 / 关闭重开"]
-```
-
-## 存储与恢复
-
-自动压实条件为文件大于 32 MiB 且估算失效字节占比达到阈值；手动压实不受大小限制。压实持有独占锁，用同目录临时文件、Sync、原子替换和目录同步。
-
-```go
-if err := db.Compact(); err != nil {
-    return err
-}
-```
-
-```mermaid
-flowchart TD
-    OPEN["Open 顺序读取记录"] --> VALID{"版本 / 长度 / 校验 / 编码器"}
-    VALID -->|"完整且有效"| REPLAY["快照替换 / 增量按 ID 重放"]
-    REPLAY --> INDEX["重建索引"]
-    VALID -->|"尾部不完整"| TRUNCATE["截断不完整尾部"]
-    TRUNCATE --> INDEX
-    VALID -->|"损坏 / 不支持版本 / 编码器未注册"| ERROR["返回错误"]
-    INDEX --> READY["数据库就绪"]
-```
-
-记录版本字节为 4；同版本字节不保证历史格式兼容，无自动迁移。重放不再执行查询或回调。切换版本前备份并验证。
-
-日志写入/同步失败后须关闭重开，失败提交可能存在也可能不存在。自动压实失败不撤销已提交写入；替换后同步失败会停止接受写入。断电持久性取决于文件系统正确支持同步与原子替换。
+测试覆盖类型边界、精确转换、null/缺失、畸形行、反射映射、结果隔离、
+Schema/索引迁移回滚、跨集合事务、写入故障、自定义 Codec、重放、快照和无效文件头校验。
+对比基线及测量限制见 [BENCHMARK.md](BENCHMARK.md)，不承诺未经测量的性能收益。

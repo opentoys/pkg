@@ -1,4 +1,4 @@
-// Package docdb implements a single-file JSON document database.
+// Package docdb implements a single-file schema-defined binary document database.
 package docdb
 
 import (
@@ -12,12 +12,13 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sort"
 	"sync"
 )
 
 type Select = map[string]bool
 type Map = map[string]any
-type state map[string]map[string]Map
+type state map[string]*collectionState
 type Option func(*DB)
 
 // WithCompactionThreshold sets the obsolete-record ratio for automatic compaction
@@ -35,8 +36,6 @@ type DB struct {
 	}
 	path           string
 	data           state
-	indexDefs      map[string][]Index
-	indexData      map[string]*collectionIndexes
 	codecs         map[string]Codec
 	codecName      string
 	codecErr       error
@@ -47,7 +46,7 @@ type DB struct {
 
 type Tx struct {
 	db      *DB
-	staged  map[string]map[string]Map
+	staged  map[string]map[string][]byte
 	ctx     context.Context
 	active  bool
 	managed bool
@@ -62,9 +61,34 @@ type Collection struct {
 const headerSize = 20
 const minCompactionSize = 32 << 20
 
-type snapshot struct {
-	Data    state              `json:"data"`
-	Indexes map[string][]Index `json:"indexes"`
+type snapshotCollection struct {
+	Definition definition
+	Rows       map[string][]byte
+}
+type snapshot struct{ Collections []snapshotCollection }
+
+func (db *DB) snapshot() *snapshot {
+	s := &snapshot{Collections: make([]snapshotCollection, 0, len(db.data))}
+	for _, c := range db.data {
+		s.Collections = append(s.Collections, snapshotCollection{c.definition, c.rows})
+	}
+	sort.Slice(s.Collections, func(i, j int) bool { return s.Collections[i].Definition.Name < s.Collections[j].Definition.Name })
+	return s
+}
+func (db *DB) loadSnapshot(s *snapshot) error {
+	next := state{}
+	for _, v := range s.Collections {
+		if next[v.Definition.Name] != nil || v.Rows == nil {
+			return errors.New("docdb: invalid snapshot")
+		}
+		c, err := makeCollection(v.Definition, v.Rows)
+		if err != nil {
+			return err
+		}
+		next[c.Name] = c
+	}
+	db.data = next
+	return nil
 }
 
 func Open(path string, opts ...Option) (*DB, error) {
@@ -90,11 +114,6 @@ func Open(path string, opts ...Option) (*DB, error) {
 		f.Close()
 		return nil, err
 	}
-	db.indexData, err = buildIndexes(db.data, db.indexDefs)
-	if err != nil {
-		f.Close()
-		return nil, err
-	}
 	return db, nil
 }
 
@@ -111,13 +130,14 @@ func (db *DB) replay() error {
 		if err != nil && err != io.EOF {
 			return err
 		}
-		if n >= 4 && string(h[:3]) == "JDB" && h[3] != recordMagic[3] {
-			return fmt.Errorf("docdb: unsupported record version %d at %d", h[3], off)
+		magicBytes := min(n, len(recordMagic))
+		if string(h[:magicBytes]) != string(recordMagic[:magicBytes]) {
+			return fmt.Errorf("docdb: corrupt header at %d", off)
 		}
 		if n < headerSize {
 			return db.truncate(off)
 		}
-		if string(h[:4]) != string(recordMagic[:]) || crc32.ChecksumIEEE(h[:16]) != binary.BigEndian.Uint32(h[16:]) {
+		if crc32.ChecksumIEEE(h[:16]) != binary.BigEndian.Uint32(h[16:]) {
 			return fmt.Errorf("docdb: corrupt header at %d", off)
 		}
 		length := binary.BigEndian.Uint64(h[4:12])
@@ -136,23 +156,9 @@ func (db *DB) replay() error {
 			return fmt.Errorf("docdb: invalid codec record at %d: %w", off, err)
 		}
 		if record.Snapshot != nil {
-			if record.Snapshot.Data == nil {
-				return errors.New("docdb: invalid codec snapshot")
-			}
-			if err = validateState(record.Snapshot.Data); err != nil {
+			if err = db.loadSnapshot(record.Snapshot); err != nil {
 				return err
 			}
-			if err = validateIndexes(record.Snapshot.Indexes); err != nil {
-				return err
-			}
-			for _, docs := range record.Snapshot.Data {
-				for _, doc := range docs {
-					if !validCodecValue(doc) {
-						return errors.New("docdb: codec returned invalid document values")
-					}
-				}
-			}
-			db.data, db.indexDefs = record.Snapshot.Data, record.Snapshot.Indexes
 		} else {
 			if err = db.replayBatch(*record.Batch); err != nil {
 				return err
@@ -166,35 +172,6 @@ func (db *DB) replay() error {
 	}
 	_, err = db.file.Seek(0, io.SeekEnd)
 	return err
-}
-
-func (db *DB) replayBatch(batch aofBatch) error {
-	if batch.IndexesChanged {
-		if err := validateIndexes(batch.Indexes); err != nil {
-			return err
-		}
-		db.indexDefs = batch.Indexes
-	}
-	for _, op := range batch.Operations {
-		if op.Insert != nil && !validCodecValue(op.Insert) || op.Set != nil && !validCodecValue(op.Set) {
-			return errors.New("docdb: codec returned invalid document values")
-		}
-	}
-	return applyBatch(db.data, batch)
-}
-
-func validateState(s state) error {
-	for name, docs := range s {
-		if name == "" || docs == nil {
-			return errors.New("docdb: invalid collection")
-		}
-		for id, d := range docs {
-			if id == "" || d == nil || d[Id] != id {
-				return errors.New("docdb: invalid document")
-			}
-		}
-	}
-	return nil
 }
 
 func (db *DB) truncate(off int64) error {
@@ -217,7 +194,7 @@ func (db *DB) measureLive() error {
 		db.live = 0
 		return nil
 	}
-	b, err := (&DB{}).customRecord(codecRecord{Snapshot: &snapshot{Data: db.data, Indexes: db.indexDefs}})
+	b, err := (&DB{}).customRecord(codecRecord{Snapshot: db.snapshot()})
 	if err != nil {
 		return err
 	}
@@ -225,24 +202,6 @@ func (db *DB) measureLive() error {
 	if db.live > db.total {
 		db.live = db.total
 	}
-	return nil
-}
-
-func (db *DB) commitIndexes(ctx context.Context, s state, defs map[string][]Index) error {
-	indexes, err := buildIndexes(s, defs)
-	if err != nil {
-		return err
-	}
-	batch := changes(db.data, s, db.indexDefs, defs)
-	n, err := db.appendBatch(ctx, batch)
-	if err != nil {
-		return err
-	}
-	live := estimatedLiveAfter(db.live, db.data, s, batch, db.indexDefs, defs)
-	db.data = s
-	db.indexDefs = defs
-	db.indexData = indexes
-	db.finishWrite(n, live)
 	return nil
 }
 
@@ -277,7 +236,7 @@ func (db *DB) Begin(ctx context.Context) (*Tx, error) {
 		db.mu.Unlock()
 		return nil, err
 	}
-	return &Tx{db: db, staged: map[string]map[string]Map{}, ctx: ctx, active: true}, nil
+	return &Tx{db: db, staged: map[string]map[string][]byte{}, ctx: ctx, active: true}, nil
 }
 
 // Commit persists all transaction changes and releases the database lock.
@@ -355,7 +314,7 @@ func (db *DB) Compact() error {
 }
 
 func (db *DB) compact() error {
-	b, err := db.customRecord(codecRecord{Snapshot: &snapshot{Data: db.data, Indexes: db.indexDefs}})
+	b, err := db.customRecord(codecRecord{Snapshot: db.snapshot()})
 	if err != nil {
 		return err
 	}

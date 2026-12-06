@@ -19,9 +19,6 @@ const (
 	OpRegex  = "$regex"  // {$regex: "[0-1]{11}"}
 	OpSelect = "$select" // 字段投影
 
-	OpSize    = "$size"    // {tags: {$size: {$gt: 2}}}
-	OpInclude = "$include" // {tags: {$include: "xxx"}} / {tags: {$include: {$regex: "[0-9]"}}}
-
 	OpInc   = "$inc"
 	OpDcr   = "$dcr"
 	OpUnset = "$unset"

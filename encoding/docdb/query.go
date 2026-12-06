@@ -1,11 +1,10 @@
 package docdb
 
 import (
-	"container/heap"
-	"encoding/json"
+	"bytes"
 	"errors"
 	"fmt"
-	"math"
+	"math/big"
 	"reflect"
 	"regexp"
 	"sort"
@@ -23,38 +22,110 @@ type findOptions struct {
 	Skip, Limit int
 }
 
-func normalize(v any) (any, error) {
-	b, e := json.Marshal(v)
-	if e != nil {
-		return nil, e
+// normalize clones user expressions without changing numeric or byte types.
+func normalize(v any) (any, error) { return cloneExpression(v, 0) }
+func cloneExpression(v any, depth int) (any, error) {
+	if depth > 100 {
+		return nil, errors.New("docdb: expression nesting too deep or cyclic")
 	}
-	var out any
-	e = json.Unmarshal(b, &out)
-	return out, e
+	if v == nil {
+		return nil, nil
+	}
+	x := reflect.ValueOf(v)
+	switch x.Kind() {
+	case reflect.Map:
+		if x.Type().Key().Kind() != reflect.String {
+			return nil, errors.New("docdb: expression map keys must be strings")
+		}
+		out := Map{}
+		iter := x.MapRange()
+		for iter.Next() {
+			v, err := cloneExpression(iter.Value().Interface(), depth+1)
+			if err != nil {
+				return nil, err
+			}
+			out[iter.Key().String()] = v
+		}
+		return out, nil
+	case reflect.Slice, reflect.Array:
+		if b, ok := v.([]byte); ok {
+			if b == nil {
+				return []byte(nil), nil
+			}
+			return append([]byte{}, b...), nil
+		}
+		out := make([]any, x.Len())
+		for i := range out {
+			v, err := cloneExpression(x.Index(i).Interface(), depth+1)
+			if err != nil {
+				return nil, err
+			}
+			out[i] = v
+		}
+		return out, nil
+	case reflect.String, reflect.Bool:
+		return v, nil
+	default:
+		if _, ok := number(v); ok {
+			return v, nil
+		}
+		return nil, fmt.Errorf("docdb: unsupported expression type %T", v)
+	}
 }
-
 func compare(a, b any) (int, bool) {
-	switch x := a.(type) {
-	case float64:
-		y, ok := b.(float64)
+	if x, ok := number(a); ok {
+		y, ok := number(b)
 		if !ok {
 			return 0, false
 		}
-		if x < y {
-			return -1, true
-		}
-		if x > y {
-			return 1, true
-		}
-		return 0, true
+		return x.Cmp(y), true
+	}
+	switch x := a.(type) {
 	case string:
 		y, ok := b.(string)
-		if !ok {
-			return 0, false
+		return strings.Compare(x, y), ok
+	case []byte:
+		y, ok := b.([]byte)
+		return bytes.Compare(x, y), ok
+	case bool:
+		y, ok := b.(bool)
+		if x == y {
+			return 0, ok
 		}
-		return strings.Compare(x, y), true
+		if !x {
+			return -1, ok
+		}
+		return 1, ok
 	}
 	return 0, false
+}
+func equal(a, b any) bool {
+	if c, ok := compare(a, b); ok {
+		return c == 0
+	}
+	return reflect.DeepEqual(a, b)
+}
+
+type rowView struct {
+	layout *layout
+	row    []byte
+}
+
+func lookup(d any, key string) (any, bool, error) {
+	switch d := d.(type) {
+	case rowView:
+		i := d.layout.positions[key]
+		if i == 0 {
+			return nil, false, nil
+		}
+		return d.layout.value(d.row, i-1)
+	case Map:
+		v, has := d[key]
+		return v, has, nil
+	case nil:
+		return nil, false, nil
+	}
+	return nil, false, errors.New("docdb: invalid document view")
 }
 
 type matcher struct {
@@ -62,7 +133,7 @@ type matcher struct {
 	regexps   map[string]*regexp.Regexp
 }
 
-func (matcher *matcher) match(d Map, q Map) (bool, error) {
+func (matcher *matcher) match(d any, q Map) (bool, error) {
 	result := true
 	for k, v := range q {
 		if k == OpAnd || k == OpOr || k == OpNor {
@@ -95,7 +166,10 @@ func (matcher *matcher) match(d Map, q Map) (bool, error) {
 		if strings.HasPrefix(k, Op) {
 			return false, fmt.Errorf("docdb: unsupported operator %s", k)
 		}
-		actual, exists := d[k]
+		actual, exists, err := lookup(d, k)
+		if err != nil {
+			return false, err
+		}
 		ops, ok := v.(map[string]any)
 		isOp := false
 		if ok {
@@ -106,7 +180,7 @@ func (matcher *matcher) match(d Map, q Map) (bool, error) {
 			}
 		}
 		if !isOp {
-			result = result && exists && reflect.DeepEqual(actual, v)
+			result = result && exists && equal(actual, v)
 			continue
 		}
 		for op, want := range ops {
@@ -118,51 +192,6 @@ func (matcher *matcher) match(d Map, q Map) (bool, error) {
 					return false, errors.New("docdb: $exists requires a boolean")
 				}
 				m = exists == wantExists
-			case OpSize:
-				if conditions, ok := want.(map[string]any); ok {
-					if len(conditions) == 0 {
-						return false, errors.New("docdb: $size requires a length or comparison")
-					}
-					for operator, value := range conditions {
-						n, ok := value.(float64)
-						if !ok || n < 0 || math.Trunc(n) != n {
-							return false, errors.New("docdb: invalid $size length")
-						}
-						switch operator {
-						case OpEq, OpNe, OpGt, OpGte, OpLt, OpLte:
-						default:
-							return false, fmt.Errorf("docdb: unsupported $size operator %s", operator)
-						}
-					}
-				} else if n, ok := want.(float64); !ok || n < 0 || math.Trunc(n) != n {
-					return false, errors.New("docdb: invalid $size length")
-				}
-				array, ok := actual.([]any)
-				length := Map{}
-				if ok && exists {
-					length["value"] = float64(len(array))
-				}
-				matched, err := matcher.match(length, Map{"value": want})
-				if err != nil {
-					return false, err
-				}
-				m = ok && exists && matched
-			case OpInclude:
-				if _, err := matcher.match(nil, Map{"value": want}); err != nil {
-					return false, err
-				}
-				if array, ok := actual.([]any); ok && exists {
-					for _, value := range array {
-						matched, err := matcher.match(Map{"value": value}, Map{"value": want})
-						if err != nil {
-							return false, err
-						}
-						if matched {
-							m = true
-							break
-						}
-					}
-				}
 			case OpRegex:
 				pattern, ok := want.(string)
 				if !ok {
@@ -187,21 +216,14 @@ func (matcher *matcher) match(d Map, q Map) (bool, error) {
 				if !ok {
 					return false, errors.New("docdb: $type requires a string")
 				}
-				switch typ {
-				case "null":
+				if typ == "null" {
 					m = actual == nil
-				case "string":
-					_, m = actual.(string)
-				case "number", "double":
-					_, m = actual.(float64)
-				case "bool", "boolean":
-					_, m = actual.(bool)
-				case "object":
-					_, m = actual.(map[string]any)
-				case "array":
-					_, m = actual.([]any)
-				default:
-					return false, fmt.Errorf("docdb: unsupported $type %s", typ)
+				} else {
+					t, ok := scalarTypes[FieldType(typ)]
+					if !ok {
+						return false, fmt.Errorf("docdb: unsupported $type %s", typ)
+					}
+					m = reflect.TypeOf(actual) == t
 				}
 				m = exists && m
 			case OpNot:
@@ -220,9 +242,9 @@ func (matcher *matcher) match(d Map, q Map) (bool, error) {
 				}
 				m = !matched
 			case OpEq:
-				m = exists && reflect.DeepEqual(actual, want)
+				m = exists && equal(actual, want)
 			case OpNe:
-				m = !exists || !reflect.DeepEqual(actual, want)
+				m = !exists || !equal(actual, want)
 			case OpGt, OpGte, OpLt, OpLte:
 				c, ok := compare(actual, want)
 				if ok && exists {
@@ -243,7 +265,7 @@ func (matcher *matcher) match(d Map, q Map) (bool, error) {
 					return false, fmt.Errorf("docdb: %s requires an array", op)
 				}
 				for _, x := range a {
-					if exists && reflect.DeepEqual(actual, x) {
+					if exists && equal(actual, x) {
 						m = true
 					}
 				}
@@ -276,136 +298,100 @@ func (matcher *matcher) match(d Map, q Map) (bool, error) {
 	return result, nil
 }
 
-type resultHeap struct {
-	docs []Map
-	less func(Map, Map) bool
-}
-
-func (h resultHeap) Len() int           { return len(h.docs) }
-func (h resultHeap) Less(i, j int) bool { return h.less(h.docs[j], h.docs[i]) }
-func (h resultHeap) Swap(i, j int)      { h.docs[i], h.docs[j] = h.docs[j], h.docs[i] }
-func (h *resultHeap) Push(v any)        { h.docs = append(h.docs, v.(Map)) }
-func (h *resultHeap) Pop() any          { n := len(h.docs) - 1; v := h.docs[n]; h.docs = h.docs[:n]; return v }
-
-func filtered(s state, name string, filter Map, opts findOptions, operators map[string]Operator, indexes *collectionIndexes) ([]Map, error) {
+func filtered(c *collectionState, rows map[string][]byte, filter Map, opts findOptions, operators map[string]Operator, useIndex bool) ([]string, error) {
 	if opts.Skip < 0 || opts.Limit < 0 {
 		return nil, errors.New("docdb: negative pagination")
 	}
-	v, e := normalize(filter)
-	if e != nil {
-		return nil, e
+	v, err := normalize(filter)
+	if err != nil {
+		return nil, err
 	}
 	q := Map{}
 	if v != nil {
-		var ok bool
-		q, ok = v.(map[string]any)
-		if !ok {
-			return nil, errors.New("docdb: invalid filter")
+		q = v.(Map)
+	}
+	m := matcher{operators: operators}
+	if _, err = m.match(nil, q); err != nil {
+		return nil, err
+	}
+	out := []string{}
+	var candidates map[string]struct{}
+	if useIndex && len(operators) == 0 {
+		candidates = c.candidates(q)
+	}
+	visit := func(id string, row []byte) error {
+		yes, err := m.match(rowView{c.layout, row}, q)
+		if err != nil {
+			return err
 		}
-	}
-	matcher := matcher{operators: operators}
-	if _, e = matcher.match(nil, q); e != nil {
-		return nil, e
-	}
-	for _, s := range opts.Sort {
-		if s.Field == "" {
-			return nil, errors.New("docdb: empty sort field")
-		}
-	}
-	out := []Map{}
-	docs := s[name]
-	less := func(a, b Map) bool {
-		for _, field := range opts.Sort {
-			x, y := a[field.Field], b[field.Field]
-			c, ok := compare(x, y)
-			if !ok {
-				xb, _ := json.Marshal(x)
-				yb, _ := json.Marshal(y)
-				c = strings.Compare(string(xb), string(yb))
-			}
-			if c != 0 {
-				if field.Desc {
-					return c > 0
-				}
-				return c < 0
-			}
-		}
-		return a[Id].(string) < b[Id].(string)
-	}
-	// Mixed types can make the existing comparison non-transitive.
-	useHeap := opts.Limit > 0 && opts.Skip <= math.MaxInt-opts.Limit && opts.Skip+opts.Limit < len(docs)/2
-	if useHeap {
-		for _, field := range opts.Sort {
-			kind := ""
-			for _, d := range docs {
-				var k string
-				switch d[field.Field].(type) {
-				case float64:
-					k = "number"
-				case string:
-					k = "string"
-				default:
-					k = "other"
-				}
-				if kind != "" && kind != k {
-					useHeap = false
-					break
-				}
-				kind = k
-			}
-			if !useHeap {
-				break
-			}
-		}
-	}
-	h := &resultHeap{less: less}
-	keep := opts.Skip + opts.Limit
-	var ids idSet
-	if len(operators) == 0 {
-		ids = candidates(indexes, q)
-	}
-	visit := func(d Map) error {
-		ok, e := matcher.match(d, q)
-		if e != nil {
-			return e
-		}
-		if ok {
-			if !useHeap {
-				out = append(out, d)
-			} else if h.Len() < keep {
-				heap.Push(h, d)
-			} else if less(d, h.docs[0]) {
-				h.docs[0] = d
-				heap.Fix(h, 0)
-			}
+		if yes {
+			out = append(out, id)
 		}
 		return nil
 	}
-	if ids == nil {
-		for _, d := range docs {
-			if e := visit(d); e != nil {
-				return nil, e
+	if candidates == nil {
+		for id, row := range rows {
+			if err = visit(id, row); err != nil {
+				return nil, err
 			}
 		}
 	} else {
-		for id := range ids {
-			if e := visit(docs[id]); e != nil {
-				return nil, e
+		for id := range candidates {
+			if err = visit(id, rows[id]); err != nil {
+				return nil, err
 			}
 		}
 	}
-	if useHeap {
-		out = h.docs
+	var sortErr error
+	sort.Slice(out, func(i, j int) bool {
+		for _, f := range opts.Sort {
+			a, _, e := lookup(rowView{c.layout, rows[out[i]]}, f.Field)
+			if e != nil {
+				sortErr = e
+			}
+			b, _, e := lookup(rowView{c.layout, rows[out[j]]}, f.Field)
+			if e != nil {
+				sortErr = e
+			}
+			n, ok := compare(a, b)
+			if !ok {
+				if a == nil && b != nil {
+					n = -1
+				} else if a != nil && b == nil {
+					n = 1
+				}
+			}
+			if n != 0 {
+				if f.Desc {
+					return n > 0
+				}
+				return n < 0
+			}
+		}
+		return out[i] < out[j]
+	})
+	if sortErr != nil {
+		return nil, sortErr
 	}
-	sort.Slice(out, func(i, j int) bool { return less(out[i], out[j]) })
 	if opts.Skip >= len(out) {
-		return []Map{}, nil
+		return []string{}, nil
 	}
 	out = out[opts.Skip:]
 	if opts.Limit > 0 && len(out) > opts.Limit {
 		out = out[:opts.Limit]
 	}
 	return out, nil
+}
+func countArgument(v any) (int, error) {
+	x, err := exact(v, reflect.TypeOf(int(0)))
+	if err != nil || x == nil {
+		return 0, errors.New("docdb: invalid count")
+	}
+	n := x.(int)
+	if n < 0 {
+		return 0, errors.New("docdb: negative count")
+	}
+	return n, nil
 }
 
 func findQuery(filter Map) (Map, findOptions, error) {
@@ -435,8 +421,8 @@ func findQuery(filter Map) (Map, findOptions, error) {
 	delete(q, OpSelect)
 	for _, key := range []string{OpSkip, OpLimit} {
 		if value, ok := q[key]; ok {
-			n, ok := value.(float64)
-			if !ok || n < 0 || n != math.Trunc(n) || n >= float64(math.MaxInt) {
+			n, err := countArgument(value)
+			if err != nil {
 				return nil, opts, fmt.Errorf("docdb: invalid %s", key)
 			}
 			if key == OpSkip {
@@ -465,13 +451,12 @@ func findQuery(filter Map) (Map, findOptions, error) {
 			switch direction := fields[field].(type) {
 			case bool:
 				desc = !direction
-			case float64:
-				if direction != 1 && direction != -1 {
+			default:
+				n, ok := number(direction)
+				if !ok || (n.Cmp(big.NewRat(1, 1)) != 0 && n.Cmp(big.NewRat(-1, 1)) != 0) {
 					return nil, opts, errors.New("docdb: invalid sort direction")
 				}
-				desc = direction < 0
-			default:
-				return nil, opts, errors.New("docdb: invalid sort direction")
+				desc = n.Sign() < 0
 			}
 			opts.Sort = append(opts.Sort, sortField{Field: field, Desc: desc})
 		}

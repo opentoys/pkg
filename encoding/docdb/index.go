@@ -1,13 +1,11 @@
 package docdb
 
 import (
-	"context"
-	"encoding/json"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"math"
-	"sort"
-	"strings"
+	"reflect"
 )
 
 const (
@@ -17,453 +15,283 @@ const (
 	IndexInvertedRoaring = "roaring"
 )
 
-type Index struct {
-	Field string `json:"field"`
-	Type  string `json:"type"`
-}
-
 type fieldIndex struct {
-	hash    map[any]map[uint32]struct{}
-	values  map[any]*bitmap
-	numbers *skipList[float64]
-	text    *skipList[string]
-	unique  *skipList[string]
+	kind   string
+	hash   map[string]map[uint32]struct{}
+	tree   *skipList[string]
+	values map[string]*bitmap
 }
-
 type collectionIndexes struct {
+	fields  map[string]*fieldIndex
 	ids     []string
 	numbers map[string]uint32
 	free    []uint32
-	fields  map[string][]*fieldIndex
 }
 
-func (c *Collection) queryIndexes() *collectionIndexes {
-	if c.tx == nil {
-		return c.db.indexData[c.name]
+func indexKey(v any) string {
+	if v == nil {
+		return "\x00"
+	}
+	x := reflect.ValueOf(v)
+	var b [9]byte
+	b[0] = 1
+	switch x.Kind() {
+	case reflect.String:
+		return "\x01" + x.String()
+	case reflect.Slice:
+		return "\x01" + string(v.([]byte))
+	case reflect.Bool:
+		if x.Bool() {
+			b[1] = 1
+		}
+		return string(b[:2])
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		binary.BigEndian.PutUint64(b[1:], uint64(x.Int())^(1<<63))
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+		binary.BigEndian.PutUint64(b[1:], x.Uint())
+	case reflect.Float32, reflect.Float64:
+		f := x.Float()
+		if f == 0 {
+			f = 0
+		}
+		n := math.Float64bits(f)
+		if n>>63 != 0 {
+			n = ^n
+		} else {
+			n ^= 1 << 63
+		}
+		binary.BigEndian.PutUint64(b[1:], n)
+	}
+	return string(b[:])
+}
+func buildIndexes(c *collectionState) error {
+	idx := &collectionIndexes{fields: map[string]*fieldIndex{}, numbers: map[string]uint32{}}
+	defs := append([]indexDef{{Id, IndexSkipTable}}, c.Indexes...)
+	for _, d := range defs {
+		if c.layout.positions[d.Field] == 0 || idx.fields[d.Field] != nil {
+			return errors.New("docdb: duplicate or unknown index field")
+		}
+		f := &fieldIndex{kind: d.Type}
+		switch d.Type {
+		case IndexHashTable:
+			f.hash = map[string]map[uint32]struct{}{}
+		case IndexUnique, IndexSkipTable:
+			f.tree = &skipList[string]{}
+		case IndexInvertedRoaring:
+			f.values = map[string]*bitmap{}
+		default:
+			return errors.New("docdb: invalid index type")
+		}
+		idx.fields[d.Field] = f
+	}
+	if uint64(len(c.rows)) > uint64(math.MaxUint32)+1 {
+		return errors.New("docdb: index ID overflow")
+	}
+	c.indexData = idx
+	for id, row := range c.rows {
+		for field, i := range idx.fields {
+			if i.kind != IndexUnique {
+				continue
+			}
+			v, has, err := c.layout.value(row, c.layout.positions[field]-1)
+			if err != nil {
+				return err
+			}
+			if has && i.tree.lookup(OpEq, indexKey(v)).count != 0 {
+				return fmt.Errorf("docdb: duplicate unique field %q", field)
+			}
+		}
+		n := idx.allocate(id)
+		c.indexRow(row, n, true)
 	}
 	return nil
 }
-
-func validIndex(i Index) bool {
-	return i.Field != "" && !strings.HasPrefix(i.Field, Op) && (i.Type == IndexHashTable || i.Type == IndexSkipTable || i.Type == IndexInvertedRoaring || i.Type == IndexUnique)
-}
-
-func validateIndexes(defs map[string][]Index) error {
-	for name, list := range defs {
-		if name == "" {
-			return errors.New("docdb: invalid index collection")
-		}
-		seen := map[Index]bool{}
-		for _, i := range list {
-			if !validIndex(i) || seen[i] {
-				return errors.New("docdb: invalid index definition")
-			}
-			seen[i] = true
-		}
-	}
-	return nil
-}
-
-func scalar(v any) bool {
-	switch v.(type) {
-	case nil, bool, float64, string:
-		return true
-	}
-	return false
-}
-
-func ordered(v any) bool {
-	switch v.(type) {
-	case float64, string:
-		return true
-	}
-	return false
-}
-
-func canonicalIndexValue(v any) any {
-	switch x := v.(type) {
-	case float64:
-		if x == 0 {
-			return float64(0)
-		}
-	case []any:
-		out := make([]any, len(x))
-		for i, v := range x {
-			out[i] = canonicalIndexValue(v)
-		}
-		return out
-	case map[string]any:
-		out := make(map[string]any, len(x))
-		for k, v := range x {
-			out[k] = canonicalIndexValue(v)
-		}
-		return out
-	}
-	return v
-}
-
-func buildIndexes(s state, defs map[string][]Index) (map[string]*collectionIndexes, error) {
-	result := map[string]*collectionIndexes{}
-	names := make(map[string]struct{}, len(s)+len(defs))
-	for name := range s {
-		names[name] = struct{}{}
-	}
-	for name := range defs {
-		names[name] = struct{}{}
-	}
-	for name := range names {
-		list := defs[name]
-		docs := s[name]
-		if uint64(len(docs)) > uint64(math.MaxUint32)+1 {
-			return nil, errors.New("docdb: bitmap document IDs exhausted")
-		}
-		c := &collectionIndexes{fields: map[string][]*fieldIndex{}, numbers: map[string]uint32{}}
-		c.fields[Id] = []*fieldIndex{{numbers: &skipList[float64]{}, text: &skipList[string]{}}}
-		for _, def := range list {
-			if def.Field == Id && def.Type == IndexSkipTable {
-				continue
-			}
-			idx := &fieldIndex{}
-			switch def.Type {
-			case IndexSkipTable, IndexUnique:
-				idx.numbers = &skipList[float64]{}
-				idx.text = &skipList[string]{}
-				if def.Type == IndexUnique {
-					idx.unique = &skipList[string]{}
-				}
-			case IndexInvertedRoaring:
-				idx.values = map[any]*bitmap{}
-			default:
-				idx.hash = map[any]map[uint32]struct{}{}
-			}
-			c.fields[def.Field] = append(c.fields[def.Field], idx)
-		}
-		for id := range docs {
-			c.ids = append(c.ids, id)
-		}
-		sort.Strings(c.ids)
-		for n, id := range c.ids {
-			c.numbers[id] = uint32(n)
-			doc := docs[id]
-			for field, list := range c.fields {
-				value, exists := doc[field]
-				if !exists {
-					continue
-				}
-				for _, idx := range list {
-					if idx.unique != nil {
-						key, err := json.Marshal(canonicalIndexValue(value))
-						if err != nil {
-							return nil, err
-						}
-						if !idx.unique.insert(string(key), uint32(n)) {
-							return nil, fmt.Errorf("docdb: duplicate value for unique index %q in collection %q", field, name)
-						}
-					}
-					if !scalar(value) {
-						continue
-					}
-					if idx.text != nil {
-						switch value := value.(type) {
-						case string:
-							idx.text.insert(value, uint32(n))
-						case float64:
-							idx.numbers.insert(value, uint32(n))
-						}
-						continue
-					}
-					if idx.hash != nil {
-						if idx.hash[value] == nil {
-							idx.hash[value] = map[uint32]struct{}{}
-						}
-						idx.hash[value][uint32(n)] = struct{}{}
-						continue
-					}
-					b := idx.values[value]
-					if b == nil {
-						b = newBitmap()
-						idx.values[value] = b
-					}
-					b.add(uint32(n))
-				}
-			}
-		}
-		result[name] = c
-	}
-	return result, nil
-}
-
-func (c *Collection) changeIndex(ctx context.Context, index Index, create bool) error {
-	if ctx == nil {
-		return errors.New("docdb: nil context")
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if c.tx != nil {
-		return errors.New("docdb: index management in transaction")
-	}
-	if c.name == "" || !validIndex(index) {
-		return errors.New("docdb: invalid index")
-	}
-	c.db.mu.Lock()
-	defer c.db.mu.Unlock()
-	if err := c.db.check(); err != nil {
-		return err
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	defs := make(map[string][]Index, len(c.db.indexDefs)+1)
-	for k, v := range c.db.indexDefs {
-		defs[k] = append([]Index(nil), v...)
-	}
-	list := defs[c.name]
-	pos := -1
-	for n, i := range list {
-		if i == index {
-			pos = n
-			break
-		}
-	}
-	if create {
-		if pos >= 0 {
-			return fmt.Errorf("docdb: index already exists: %s (%s)", index.Field, index.Type)
-		}
-		defs[c.name] = append(list, index)
-	} else {
-		if pos < 0 {
-			return fmt.Errorf("docdb: index not found: %s (%s)", index.Field, index.Type)
-		}
-		list = append(list[:pos], list[pos+1:]...)
-		if len(list) == 0 {
-			delete(defs, c.name)
-		} else {
-			defs[c.name] = list
-		}
-	}
-	return c.db.commitIndexes(ctx, c.db.data, defs)
-}
-
-// CreateIndex creates a persistent single-field index.
-func (c *Collection) CreateIndex(ctx context.Context, field, indexType string) error {
-	return c.changeIndex(ctx, Index{field, indexType}, true)
-}
-
-// DropIndex removes a single-field index.
-func (c *Collection) DropIndex(ctx context.Context, field, indexType string) error {
-	return c.changeIndex(ctx, Index{field, indexType}, false)
-}
-
-// Indexes returns a copy of the collection's index definitions.
-func (c *Collection) Indexes(ctx context.Context) ([]Index, error) {
-	if c.tx != nil {
-		return nil, errors.New("docdb: index management in transaction")
-	}
-	var out []Index
-	err := c.read(ctx, func(state) error { out = append([]Index{}, c.db.indexDefs[c.name]...); return nil })
-	return out, err
-}
-
-type idSet map[string]struct{}
-
-func intersectIDs(a, b idSet) idSet {
-	if a == nil {
-		return b
-	}
-	for id := range a {
-		if _, ok := b[id]; !ok {
-			delete(a, id)
-		}
-	}
-	return a
-}
-
-func candidates(indexes *collectionIndexes, q Map) idSet {
-	var result idSet
-	for field, value := range q {
-		if field == OpAnd || field == OpOr {
-			branches, ok := value.([]any)
-			if !ok {
-				continue
-			}
-			var merged idSet
-			complete := true
-			for _, branch := range branches {
-				sub, ok := branch.(map[string]any)
-				if !ok {
-					complete = false
-					break
-				}
-				ids := candidates(indexes, sub)
-				if ids == nil {
-					if field == OpOr {
-						complete = false
-						break
-					}
-					continue
-				}
-				if field == OpAnd {
-					merged = intersectIDs(merged, ids)
-				} else {
-					if merged == nil {
-						merged = idSet{}
-					}
-					for id := range ids {
-						merged[id] = struct{}{}
-					}
-				}
-			}
-			if complete && merged != nil {
-				result = intersectIDs(result, merged)
-			}
-			continue
-		}
-		if strings.HasPrefix(field, Op) {
-			continue
-		}
-		ops, ok := value.(map[string]any)
-		if !ok {
-			ops = Map{OpEq: value}
-		} else {
-			isOp := false
-			for k := range ops {
-				if strings.HasPrefix(k, Op) {
-					isOp = true
-				}
-			}
-			if !isOp {
-				continue
-			}
-		}
-		for op, operand := range ops {
-			vals := []any{operand}
-			if op == OpIn {
-				var ok bool
-				vals, ok = operand.([]any)
-				if !ok {
-					continue
-				}
-			} else if op != OpEq && op != OpGt && op != OpGte && op != OpLt && op != OpLte {
-				continue
-			}
-			valid := true
-			for _, v := range vals {
-				if !scalar(v) {
-					valid = false
-				}
-				if op != OpEq && op != OpIn && !ordered(v) {
-					valid = false
-				}
-			}
-			if !valid {
-				continue
-			}
-			if indexes == nil {
-				continue
-			}
-			for _, idx := range indexes.fields[field] {
-				if idx.text == nil && op != OpEq && op != OpIn {
-					continue
-				}
-				usable := true
-				if idx.text != nil {
-					for _, v := range vals {
-						if !ordered(v) {
-							usable = false
-						}
-					}
-				}
-				if !usable {
-					continue
-				}
-				hits := newBitmap()
-				for _, v := range vals {
-					if idx.text != nil {
-						lookupOp := op
-						if op == OpIn {
-							lookupOp = OpEq
-						}
-						switch v := v.(type) {
-						case string:
-							hits.union(idx.text.lookup(lookupOp, v))
-						case float64:
-							hits.union(idx.numbers.lookup(lookupOp, v))
-						}
-					} else if idx.hash != nil {
-						for n := range idx.hash[v] {
-							hits.add(n)
-						}
-					} else if b := idx.values[v]; b != nil {
-						hits.union(b)
-					}
-				}
-				ids := idSet{}
-				hits.each(func(n uint32) { ids[indexes.ids[n]] = struct{}{} })
-				result = intersectIDs(result, ids)
-				break
-			}
-		}
-	}
-	return result
-}
-
 func (idx *collectionIndexes) allocate(id string) uint32 {
-	var number uint32
+	var n uint32
 	if len(idx.free) > 0 {
-		number = idx.free[len(idx.free)-1]
+		n = idx.free[len(idx.free)-1]
 		idx.free = idx.free[:len(idx.free)-1]
-		idx.ids[number] = id
+		idx.ids[n] = id
 	} else {
-		number = uint32(len(idx.ids))
+		n = uint32(len(idx.ids))
 		idx.ids = append(idx.ids, id)
 	}
-	idx.numbers[id] = number
-	return number
+	idx.numbers[id] = n
+	return n
 }
-
 func (idx *collectionIndexes) release(id string) {
-	number := idx.numbers[id]
+	n := idx.numbers[id]
 	delete(idx.numbers, id)
-	idx.ids[number] = ""
-	idx.free = append(idx.free, number)
+	idx.ids[n] = ""
+	idx.free = append(idx.free, n)
 }
-
-func checkUnique(idx *collectionIndexes, name string, after, changed map[string]Map) error {
-	if idx == nil {
-		return nil
+func (c *collectionState) indexRow(row []byte, n uint32, add bool) {
+	for field, idx := range c.indexData.fields {
+		v, has, _ := c.layout.value(row, c.layout.positions[field]-1)
+		if !has {
+			continue
+		}
+		key := indexKey(v)
+		if idx.tree != nil {
+			if add {
+				idx.tree.insert(key, n)
+			} else {
+				idx.tree.remove(key, n)
+			}
+			continue
+		}
+		if idx.hash != nil {
+			if add {
+				if idx.hash[key] == nil {
+					idx.hash[key] = map[uint32]struct{}{}
+				}
+				idx.hash[key][n] = struct{}{}
+			} else {
+				delete(idx.hash[key], n)
+				if len(idx.hash[key]) == 0 {
+					delete(idx.hash, key)
+				}
+			}
+			continue
+		}
+		if add {
+			if idx.values[key] == nil {
+				idx.values[key] = newBitmap()
+			}
+			idx.values[key].add(n)
+		} else {
+			b := idx.values[key]
+			b.remove(n)
+			if b.count == 0 {
+				delete(idx.values, key)
+			}
+		}
 	}
-	seen := map[*fieldIndex]map[string]bool{}
-	for _, d := range after {
-		for field, list := range idx.fields {
-			value, exists := d[field]
-			if !exists {
+}
+func (c *collectionState) checkPending(pending map[string][]byte) error {
+	added, removed := 0, 0
+	for id, row := range pending {
+		_, has := c.rows[id]
+		if row != nil && !has {
+			added++
+		}
+		if row == nil && has {
+			removed++
+		}
+	}
+	idx := c.indexData
+	free := len(idx.free) + removed
+	if uint64(len(idx.ids))+uint64(added)-uint64(min(free, added)) > uint64(math.MaxUint32)+1 {
+		return errors.New("docdb: index ID overflow")
+	}
+	for field, i := range idx.fields {
+		if i.kind != IndexUnique {
+			continue
+		}
+		seen := map[string]bool{}
+		for _, row := range pending {
+			if row == nil {
 				continue
 			}
-			for _, index := range list {
-				if index.unique == nil {
-					continue
+			v, has, err := c.layout.value(row, c.layout.positions[field]-1)
+			if err != nil {
+				return err
+			}
+			if !has {
+				continue
+			}
+			key := indexKey(v)
+			if seen[key] {
+				return fmt.Errorf("docdb: duplicate unique field %q", field)
+			}
+			seen[key] = true
+			conflict := false
+			i.tree.lookup(OpEq, key).each(func(n uint32) {
+				if _, changed := pending[idx.ids[n]]; !changed {
+					conflict = true
 				}
-				encoded, err := json.Marshal(canonicalIndexValue(value))
-				if err != nil {
-					return err
-				}
-				key := string(encoded)
-				if seen[index] == nil {
-					seen[index] = map[string]bool{}
-				}
-				found := false
-				index.unique.lookup(OpEq, key).each(func(n uint32) {
-					if _, ok := changed[idx.ids[n]]; !ok {
-						found = true
-					}
-				})
-				if found || seen[index][key] {
-					return fmt.Errorf("docdb: duplicate value for unique index %q in collection %q", field, name)
-				}
-				seen[index][key] = true
+			})
+			if conflict {
+				return fmt.Errorf("docdb: duplicate unique field %q", field)
 			}
 		}
 	}
 	return nil
+}
+func (c *collectionState) publish(pending map[string][]byte) {
+	idx := c.indexData
+	for id := range pending {
+		if row := c.rows[id]; row != nil {
+			c.indexRow(row, idx.numbers[id], false)
+		}
+	}
+	for id, row := range pending {
+		if row == nil {
+			if _, has := c.rows[id]; has {
+				idx.release(id)
+				delete(c.rows, id)
+			}
+		}
+	}
+	for id, row := range pending {
+		if row != nil {
+			n, has := idx.numbers[id]
+			if !has {
+				n = idx.allocate(id)
+			}
+			c.rows[id] = row
+			c.indexRow(row, n, true)
+		}
+	}
+}
+func (c *collectionState) candidates(q Map) map[string]struct{} {
+	var out map[string]struct{}
+	for field, want := range q {
+		idx := c.indexData.fields[field]
+		if idx == nil {
+			continue
+		}
+		ops, ok := want.(Map)
+		if !ok {
+			ops = Map{OpEq: want}
+		}
+		for op, arg := range ops {
+			if op != OpEq && op != OpGt && op != OpGte && op != OpLt && op != OpLte {
+				continue
+			}
+			if idx.tree == nil && op != OpEq {
+				continue
+			}
+			v, err := exact(arg, scalarTypes[c.layout.fields[c.layout.positions[field]-1].Type])
+			if err != nil {
+				continue
+			}
+			if v == nil && op != OpEq {
+				continue
+			}
+			key := indexKey(v)
+			hits := newBitmap()
+			if idx.tree != nil {
+				hits = idx.tree.lookup(op, key)
+			} else if idx.hash != nil {
+				for n := range idx.hash[key] {
+					hits.add(n)
+				}
+			} else if b := idx.values[key]; b != nil {
+				hits = b
+			}
+			ids := map[string]struct{}{}
+			hits.each(func(n uint32) { ids[c.indexData.ids[n]] = struct{}{} })
+			if out == nil {
+				out = ids
+			} else {
+				for id := range out {
+					if _, has := ids[id]; !has {
+						delete(out, id)
+					}
+				}
+			}
+		}
+	}
+	return out
 }

@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"os"
+	"path/filepath"
 
 	"github.com/opentoys/pkg/encoding/docdb"
 )
@@ -13,9 +15,13 @@ func main() {
 		log.Fatal(err)
 	}
 }
-
 func run() (err error) {
-	db, err := docdb.Open("data.db", docdb.WithCompactionThreshold(.8))
+	dir, err := os.MkdirTemp("", "docdb-example-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(dir)
+	db, err := docdb.Open(filepath.Join(dir, "data.db"))
 	if err != nil {
 		return err
 	}
@@ -24,13 +30,24 @@ func run() (err error) {
 			err = closeErr
 		}
 	}()
-	rows, err := db.Collection("users").Find(context.Background(), docdb.Map{
-		docdb.OpSort:  docdb.Map{"created_on": docdb.OpDesc},
-		docdb.OpLimit: 10,
-	})
+	ctx := context.Background()
+	col := db.Collection("users")
+	err = col.Create(ctx, docdb.Schema{Fields: []docdb.Field{{Name: "age", Type: docdb.TypeInt}, {Name: "name", Type: docdb.TypeString}}, Indexes: []docdb.Index{{Field: "age", Type: docdb.IndexSkipTable}}})
 	if err != nil {
 		return err
 	}
-	fmt.Println(rows)
+	type User struct {
+		ID   string `docdb:"_id"`
+		Age  int    `docdb:"age"`
+		Name string `docdb:"name"`
+	}
+	if err = col.Insert(ctx, User{ID: "ada", Age: 28, Name: "Ada"}, docdb.Map{"age": 17, "name": "Bob"}); err != nil {
+		return err
+	}
+	var users []User
+	if err = col.Filter(docdb.Map{"age": docdb.Map{docdb.OpGte: 18}, docdb.OpSort: docdb.Map{"age": docdb.OpDesc}}).Find(ctx, &users); err != nil {
+		return err
+	}
+	fmt.Println(users)
 	return nil
 }
