@@ -31,7 +31,6 @@ type DB struct {
 	operatorMu sync.RWMutex
 	operators  map[string]Operator
 	file       *os.File
-	lockFile   *os.File
 	commitFile interface {
 		io.Writer
 		Sync() error
@@ -111,7 +110,6 @@ func Open(path string, opts ...Option) (*DB, error) {
 	if err != nil {
 		return nil, err
 	}
-	// Resolve links after creating a missing target, then reopen under its lock.
 	probe, err := os.OpenFile(absolute, os.O_CREATE|os.O_RDWR, 0600)
 	if err != nil {
 		return nil, err
@@ -122,26 +120,31 @@ func Open(path string, opts ...Option) (*DB, error) {
 		return nil, err
 	}
 	db.path = resolved
-	// The sidecar is never removed: Compact replaces the data file, not its lock.
-	db.lockFile, err = lockDatabase(resolved+".lock", probe)
-	closeErr := probe.Close()
+	f := probe
 	if err != nil {
 		return nil, err
 	}
-	if closeErr != nil {
-		db.lockFile.Close()
-		return nil, closeErr
-	}
-
-	f, err := os.OpenFile(resolved, os.O_CREATE|os.O_RDWR, 0600)
-	if err != nil {
-		db.lockFile.Close()
+	if err = lockDatabase(f); err != nil {
+		f.Close()
 		return nil, err
+	}
+	current, err := os.Stat(resolved)
+	if err != nil {
+		f.Close()
+		return nil, err
+	}
+	opened, err := f.Stat()
+	if err != nil {
+		f.Close()
+		return nil, err
+	}
+	if !os.SameFile(current, opened) {
+		f.Close()
+		return nil, errors.New("docdb: database file changed while opening")
 	}
 	db.file = f
 	if err = db.replay(); err != nil {
 		f.Close()
-		db.lockFile.Close()
 		return nil, err
 	}
 
@@ -332,7 +335,7 @@ func (db *DB) Close() error {
 		return nil
 	}
 	db.closed = true
-	return errors.Join(db.file.Close(), db.lockFile.Close())
+	return db.file.Close()
 }
 
 func (db *DB) Compact() error {
@@ -356,6 +359,10 @@ func (db *DB) compact() error {
 	}
 	name := f.Name()
 	defer os.Remove(name)
+	if err = lockDatabase(f); err != nil {
+		f.Close()
+		return err
+	}
 	if err = f.Chmod(0600); err == nil {
 		var n int
 		n, err = f.Write(b)

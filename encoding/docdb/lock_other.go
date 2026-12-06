@@ -7,6 +7,6 @@ import (
 	"os"
 )
 
-func lockDatabase(string, *os.File) (*os.File, error) {
-	return nil, errors.New("docdb: exclusive file locking is unsupported on this platform")
+func lockDatabase(*os.File) error {
+	return errors.New("docdb: exclusive file access is unsupported on this platform")
 }

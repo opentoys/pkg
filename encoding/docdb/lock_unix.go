@@ -3,28 +3,21 @@
 package docdb
 
 import (
-	"errors"
 	"fmt"
 	"os"
 	"syscall"
 )
 
-func lockDatabase(path string, data *os.File) (*os.File, error) {
-	info, err := data.Stat()
+func lockDatabase(f *os.File) error {
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		return fmt.Errorf("docdb: lock database: %w", err)
+	}
+	info, err := f.Stat()
 	if err != nil {
-		return nil, err
+		return err
 	}
 	if info.Sys().(*syscall.Stat_t).Nlink > 1 {
-		return nil, errors.New("docdb: hard-linked database files are unsupported")
+		return fmt.Errorf("docdb: hard-linked database files are unsupported")
 	}
-
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0600)
-	if err != nil {
-		return nil, err
-	}
-	if err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		f.Close()
-		return nil, fmt.Errorf("docdb: lock database: %w", err)
-	}
-	return f, nil
+	return nil
 }

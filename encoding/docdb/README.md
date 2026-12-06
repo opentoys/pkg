@@ -9,10 +9,9 @@
 `Collection(name)` 只获取句柄。新集合必须先 `Create`；未创建集合上的数据操作返回错误。
 已有数据库重开后直接使用集合句柄，无需再次创建。
 
-Open 持有 `<数据库路径>.lock` 的操作系统排他锁，同一文件多开会立即报错，跨进程同样生效。
-符号链接解析到同一个实际路径；硬链接数据库文件会被拒绝，因为 Compact 会替换文件。
-Close 或进程退出释放锁，`.lock` 文件持续保留；数据库打开期间不要删除或替换锁文件。
-文件锁支持 Windows、macOS、Linux、FreeBSD、OpenBSD、NetBSD 和 DragonFly BSD；其他平台 Open 返回错误。
+Open 对数据库文件申请系统级独占访问，同一文件多次打开会返回错误，Close 或进程退出释放独占。
+Compact 在替换数据文件前先独占新文件；符号链接指向同一文件时也受保护，硬链接文件会被拒绝。
+单个 DB 实例内的并发操作由数据库锁保护；支持 Windows、macOS、Linux 和 BSD，其他平台 Open 返回错误。
 
 ```go
 import (
@@ -355,5 +354,5 @@ DOCDB_BENCH=1 go test ./encoding/docdb -run '^TestStorageBenchmark$' -v -count=1
 
 测试覆盖类型边界、精确转换、null/缺失、畸形行、反射映射、结果隔离、
 Schema/索引迁移回滚、跨集合事务、写入故障、自定义 Codec、重放、快照和无效文件头校验。
-回归测试还覆盖跨进程文件锁、压实后锁保持、进程退出释放锁、UTF-8 元数据、空值排序和大整数平均值。
+回归测试还覆盖 UTF-8 元数据、空值排序和大整数平均值。
 对比基线及测量限制见 [BENCHMARK.md](BENCHMARK.md)，不承诺未经测量的性能收益。
