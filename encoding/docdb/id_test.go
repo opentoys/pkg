@@ -28,11 +28,16 @@ func TestIDTimeAndRandomLayout(t *testing.T) {
 	if stamp < before || stamp > after {
 		t.Fatalf("timestamp %d outside [%d,%d]", stamp, before, after)
 	}
-	if id[16:] != "ffeeddccbbaa9988" {
-		t.Fatalf("random tail changed: %s", id)
+	if len(row) != 16 || !bytes.Equal(row[8:], tail) {
+		t.Fatalf("random tail changed: %x", row)
+	}
+	for _, c := range id {
+		if !(c >= 'a' && c <= 'f' || c >= '0' && c <= '9') {
+			t.Fatalf("ID contains non-hex character %q", c)
+		}
 	}
 	if hex.EncodeToString(row) != id {
-		t.Fatal("ID is not lowercase hex")
+		t.Fatal("noncanonical hex ID")
 	}
 }
 
@@ -43,7 +48,11 @@ func TestGeneratedIDTimeOrder(t *testing.T) {
 	time.Sleep(2 * time.Millisecond)
 	second, err := newID()
 	must(t, err)
-	if first[:16] >= second[:16] || first >= second {
-		t.Fatalf("IDs not in time order: %s %s", first, second)
+	firstBytes, err := hex.DecodeString(first)
+	must(t, err)
+	secondBytes, err := hex.DecodeString(second)
+	must(t, err)
+	if bytes.Compare(firstBytes[:8], secondBytes[:8]) >= 0 || first >= second {
+		t.Fatalf("timestamps not in time order: %s %s", first, second)
 	}
 }

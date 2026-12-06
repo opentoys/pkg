@@ -5,24 +5,47 @@ import (
 	"errors"
 )
 
-func (tx *Tx) view(name string) map[string][]byte {
-	base := tx.db.data[name].rows
-	staged := tx.staged[name]
-	if len(staged) == 0 {
-		return base
+// rowSet reads staged rows before the base; a nil staged row hides a deletion.
+type rowSet struct{ base, staged map[string][]byte }
+
+func (rows rowSet) get(id string) []byte {
+	if row, changed := rows.staged[id]; changed {
+		return row
 	}
-	rows := make(map[string][]byte, len(base)+len(staged))
-	for id, row := range base {
-		rows[id] = row
-	}
-	for id, row := range staged {
-		if row == nil {
-			delete(rows, id)
-		} else {
-			rows[id] = row
+	return rows.base[id]
+}
+func (rows rowSet) each(visit func(string, []byte) error) error {
+	for id, row := range rows.base {
+		if _, changed := rows.staged[id]; changed {
+			continue
+		}
+		if err := visit(id, row); err != nil {
+			return err
 		}
 	}
-	return rows
+	for id, row := range rows.staged {
+		if row != nil {
+			if err := visit(id, row); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+func (rows rowSet) len() int {
+	n := len(rows.base)
+	for id, row := range rows.staged {
+		_, exists := rows.base[id]
+		if exists && row == nil {
+			n--
+		} else if !exists && row != nil {
+			n++
+		}
+	}
+	return n
+}
+func (tx *Tx) view(name string) rowSet {
+	return rowSet{base: tx.db.data[name].rows, staged: tx.staged[name]}
 }
 func (c *Collection) txCheck(ctx context.Context) error {
 	if err := checkContext(ctx); err != nil {

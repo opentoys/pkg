@@ -311,7 +311,7 @@ func (matcher *matcher) match(d any, q Map) (bool, error) {
 	return result, nil
 }
 
-func filtered(c *collectionState, rows map[string][]byte, filter Map, opts findOptions, operators map[string]Operator, useIndex bool) ([]string, error) {
+func filtered(c *collectionState, rows rowSet, filter Map, opts findOptions, operators map[string]Operator, useIndex bool) ([]string, error) {
 	if opts.Skip < 0 || opts.Limit < 0 {
 		return nil, errors.New("docdb: negative pagination")
 	}
@@ -343,14 +343,12 @@ func filtered(c *collectionState, rows map[string][]byte, filter Map, opts findO
 		return nil
 	}
 	if candidates == nil {
-		for id, row := range rows {
-			if err = visit(id, row); err != nil {
-				return nil, err
-			}
+		if err = rows.each(visit); err != nil {
+			return nil, err
 		}
 	} else {
 		for id := range candidates {
-			if err = visit(id, rows[id]); err != nil {
+			if err = visit(id, rows.get(id)); err != nil {
 				return nil, err
 			}
 		}
@@ -358,11 +356,11 @@ func filtered(c *collectionState, rows map[string][]byte, filter Map, opts findO
 	var sortErr error
 	sort.Slice(out, func(i, j int) bool {
 		for _, f := range opts.Sort {
-			a, _, e := lookup(rowView{c.layout, rows[out[i]]}, f.Field)
+			a, _, e := lookup(rowView{c.layout, rows.get(out[i])}, f.Field)
 			if e != nil {
 				sortErr = e
 			}
-			b, _, e := lookup(rowView{c.layout, rows[out[j]]}, f.Field)
+			b, _, e := lookup(rowView{c.layout, rows.get(out[j])}, f.Field)
 			if e != nil {
 				sortErr = e
 			}

@@ -28,13 +28,13 @@ func (c *Collection) read(ctx context.Context, fn func(*collectionState) error) 
 	}
 	return fn(s)
 }
-func (c *Collection) rows(s *collectionState) map[string][]byte {
+func (c *Collection) rows(s *collectionState) rowSet {
 	if c.tx != nil {
 		return c.tx.view(c.name)
 	}
-	return s.rows
+	return rowSet{base: s.rows}
 }
-func (c *Collection) write(ctx context.Context, fn func(*collectionState, map[string][]byte) (map[string][]byte, error)) error {
+func (c *Collection) write(ctx context.Context, fn func(*collectionState, rowSet) (map[string][]byte, error)) error {
 	if err := checkContext(ctx); err != nil {
 		return err
 	}
@@ -68,14 +68,14 @@ func (c *Collection) write(ctx context.Context, fn func(*collectionState, map[st
 	if s == nil {
 		return errors.New("docdb: collection not created")
 	}
-	pending, err := fn(s, s.rows)
+	pending, err := fn(s, rowSet{base: s.rows})
 	if err != nil {
 		return err
 	}
 	return db.commitPending(ctx, map[string]map[string][]byte{c.name: pending})
 }
 func (c *Collection) Insert(ctx context.Context, values ...any) error {
-	return c.write(ctx, func(s *collectionState, rows map[string][]byte) (map[string][]byte, error) {
+	return c.write(ctx, func(s *collectionState, rows rowSet) (map[string][]byte, error) {
 		if len(values) == 0 {
 			return nil, errors.New("docdb: no documents")
 		}
@@ -106,7 +106,7 @@ func (c *Collection) Insert(ctx context.Context, values ...any) error {
 			if !ok || !validID(key) {
 				return nil, errors.New("docdb: _id must be a nonempty UTF-8 string")
 			}
-			if rows[key] != nil || pending[key] != nil {
+			if rows.get(key) != nil || pending[key] != nil {
 				return nil, fmt.Errorf("docdb: duplicate _id %q", key)
 			}
 			row, err := s.layout.encode(copy)
@@ -120,7 +120,7 @@ func (c *Collection) Insert(ctx context.Context, values ...any) error {
 }
 func (c *Collection) Update(ctx context.Context, filter, update Map) (int, error) {
 	n := 0
-	err := c.write(ctx, func(s *collectionState, rows map[string][]byte) (map[string][]byte, error) {
+	err := c.write(ctx, func(s *collectionState, rows rowSet) (map[string][]byte, error) {
 		u, err := normalize(update)
 		if err != nil {
 			return nil, err
@@ -174,7 +174,7 @@ func (c *Collection) Update(ctx context.Context, filter, update Map) (int, error
 		}
 		pending := map[string][]byte{}
 		for _, id := range ids {
-			row, err := s.layout.update(rows[id], u.(Map))
+			row, err := s.layout.update(rows.get(id), u.(Map))
 			if err != nil {
 				return nil, err
 			}
@@ -190,7 +190,7 @@ func (c *Collection) Update(ctx context.Context, filter, update Map) (int, error
 }
 func (c *Collection) Delete(ctx context.Context, filter Map) (int, error) {
 	n := 0
-	err := c.write(ctx, func(s *collectionState, rows map[string][]byte) (map[string][]byte, error) {
+	err := c.write(ctx, func(s *collectionState, rows rowSet) (map[string][]byte, error) {
 		ids, err := filtered(s, rows, filter, findOptions{}, c.operatorSnapshot(), c.tx == nil)
 		if err != nil {
 			return nil, err

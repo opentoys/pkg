@@ -194,7 +194,7 @@ func (q *Query) Find(ctx context.Context, dest any) error {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			row := rows[id]
+			row := rows.get(id)
 			if err := c.layout.validate(row); err != nil {
 				return err
 			}

@@ -217,7 +217,7 @@ func (c *Collection) Aggregate(ctx context.Context, pipeline []Map) ([]Map, erro
 				if spec, ok := stage[OpGroup].(Map); ok {
 					if name, ok := countOnly(spec); ok {
 						docs = []Map{}
-						if n := len(rows); n > 0 {
+						if n := rows.len(); n > 0 {
 							docs = append(docs, Map{Id: nil, name: int64(n)})
 						}
 						stages = stages[1:]
@@ -253,7 +253,7 @@ func (c *Collection) Aggregate(ctx context.Context, pipeline []Map) ([]Map, erro
 				if err := ctx.Err(); err != nil {
 					return err
 				}
-				yes, err := matcher.match(rowView{s.layout, rows[id]}, q)
+				yes, err := matcher.match(rowView{s.layout, rows.get(id)}, q)
 				if err != nil {
 					return err
 				}
@@ -279,7 +279,7 @@ func (c *Collection) Aggregate(ctx context.Context, pipeline []Map) ([]Map, erro
 						if err := ctx.Err(); err != nil {
 							return err
 						}
-						if err := fn(rowView{s.layout, rows[id]}); err != nil {
+						if err := fn(rowView{s.layout, rows.get(id)}); err != nil {
 							return err
 						}
 					}
@@ -294,7 +294,7 @@ func (c *Collection) Aggregate(ctx context.Context, pipeline []Map) ([]Map, erro
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			d, err := s.layout.decode(rows[id])
+			d, err := s.layout.decode(rows.get(id))
 			if err != nil {
 				return err
 			}
