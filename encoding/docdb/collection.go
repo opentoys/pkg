@@ -103,8 +103,8 @@ func (c *Collection) Insert(ctx context.Context, values ...any) error {
 				copy[Id] = id
 			}
 			key, ok := id.(string)
-			if !ok || key == "" {
-				return nil, errors.New("docdb: _id must be nonempty string")
+			if !ok || !validID(key) {
+				return nil, errors.New("docdb: _id must be a nonempty UTF-8 string")
 			}
 			if rows[key] != nil || pending[key] != nil {
 				return nil, fmt.Errorf("docdb: duplicate _id %q", key)

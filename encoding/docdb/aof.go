@@ -84,7 +84,7 @@ func (db *DB) replayBatch(batch aofBatch) error {
 	pending := map[string]map[string][]byte{}
 	for _, op := range batch.Operations {
 		c := db.data[op.Collection]
-		if c == nil || op.ID == "" {
+		if c == nil || !validID(op.ID) {
 			return errors.New("docdb: unknown log collection or ID")
 		}
 		if pending[op.Collection] == nil {

@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"sort"
 	"sync"
+	"time"
 )
 
 type Select = map[string]bool
@@ -30,6 +31,7 @@ type DB struct {
 	operatorMu sync.RWMutex
 	operators  map[string]Operator
 	file       *os.File
+	lockFile   *os.File
 	commitFile interface {
 		io.Writer
 		Sync() error
@@ -105,15 +107,44 @@ func Open(path string, opts ...Option) (*DB, error) {
 	if !(db.threshold > 0 && db.threshold < 1) {
 		return nil, errors.New("docdb: threshold must be in (0, 1)")
 	}
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0600)
+	absolute, err := filepath.Abs(path)
 	if err != nil {
+		return nil, err
+	}
+	// Resolve links after creating a missing target, then reopen under its lock.
+	probe, err := os.OpenFile(absolute, os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		return nil, err
+	}
+	resolved, err := filepath.EvalSymlinks(absolute)
+	if err != nil {
+		probe.Close()
+		return nil, err
+	}
+	db.path = resolved
+	// The sidecar is never removed: Compact replaces the data file, not its lock.
+	db.lockFile, err = lockDatabase(resolved+".lock", probe)
+	closeErr := probe.Close()
+	if err != nil {
+		return nil, err
+	}
+	if closeErr != nil {
+		db.lockFile.Close()
+		return nil, closeErr
+	}
+
+	f, err := os.OpenFile(resolved, os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		db.lockFile.Close()
 		return nil, err
 	}
 	db.file = f
 	if err = db.replay(); err != nil {
 		f.Close()
+		db.lockFile.Close()
 		return nil, err
 	}
+
 	return db, nil
 }
 
@@ -301,7 +332,7 @@ func (db *DB) Close() error {
 		return nil
 	}
 	db.closed = true
-	return db.file.Close()
+	return errors.Join(db.file.Close(), db.lockFile.Close())
 }
 
 func (db *DB) Compact() error {
@@ -367,7 +398,8 @@ func (db *DB) compact() error {
 
 func newID() (string, error) {
 	var b [16]byte
-	if _, err := rand.Read(b[:]); err != nil {
+	binary.BigEndian.PutUint64(b[:8], uint64(time.Now().UnixMilli()))
+	if _, err := rand.Read(b[8:]); err != nil {
 		return "", err
 	}
 	return hex.EncodeToString(b[:]), nil

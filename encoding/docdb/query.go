@@ -99,6 +99,19 @@ func compare(a, b any) (int, bool) {
 	}
 	return 0, false
 }
+func compareSort(a, b any) int {
+	if a == nil {
+		if b == nil {
+			return 0
+		}
+		return -1
+	}
+	if b == nil {
+		return 1
+	}
+	n, _ := compare(a, b)
+	return n
+}
 func equal(a, b any) bool {
 	if c, ok := compare(a, b); ok {
 		return c == 0
@@ -353,14 +366,7 @@ func filtered(c *collectionState, rows map[string][]byte, filter Map, opts findO
 			if e != nil {
 				sortErr = e
 			}
-			n, ok := compare(a, b)
-			if !ok {
-				if a == nil && b != nil {
-					n = -1
-				} else if a != nil && b == nil {
-					n = 1
-				}
-			}
+			n := compareSort(a, b)
 			if n != 0 {
 				if f.Desc {
 					return n > 0

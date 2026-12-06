@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -89,8 +90,12 @@ func TestPersistenceCodecs(t *testing.T) {
 				t.Fatal(raw[:4])
 			}
 			if tc.codec != nil {
+				must(t, db.Close())
 				_, err := Open(path)
 				reject(t, err)
+				if !strings.Contains(err.Error(), "not registered") {
+					t.Fatal(err)
+				}
 			}
 		})
 	}

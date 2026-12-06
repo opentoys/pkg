@@ -9,6 +9,11 @@
 `Collection(name)` 只获取句柄。新集合必须先 `Create`；未创建集合上的数据操作返回错误。
 已有数据库重开后直接使用集合句柄，无需再次创建。
 
+Open 持有 `<数据库路径>.lock` 的操作系统排他锁，同一文件多开会立即报错，跨进程同样生效。
+符号链接解析到同一个实际路径；硬链接数据库文件会被拒绝，因为 Compact 会替换文件。
+Close 或进程退出释放锁，`.lock` 文件持续保留；数据库打开期间不要删除或替换锁文件。
+文件锁支持 Windows、macOS、Linux、FreeBSD、OpenBSD、NetBSD 和 DragonFly BSD；其他平台 Open 返回错误。
+
 ```go
 import (
     "context"
@@ -41,7 +46,7 @@ type User struct {
 name := "Ada"
 err = users.Insert(ctx,
     User{ID: "ada", Age: 28, Name: &name},
-    docdb.Map{"age": 17}, // 未提供 _id，自动生成随机 string
+    docdb.Map{"age": 17}, // 未提供 _id，自动生成时间前缀 ID
 )
 if err != nil { return err }
 
@@ -88,11 +93,17 @@ type Index struct {
 当前字段和索引定义不保存 Op；变更日志保存请求的 Op。
 没有 Schema 版本、类型推断或自动迁移。
 
-字段和集合名称不能为空或以 `$` 开头，字段名大小写精确匹配。
+字段和集合名称必须是有效 UTF-8，不能为空或以 `$` 开头，字段名大小写精确匹配。
 重复字段、非法类型、重复创建集合都会失败。
 未声明 `_id` 时自动补在首位，类型为必填、不可 null 的 string。
-显式 `_id` 必须具有相同约束，输入中缺省时仍会自动生成；显式空字符串无效。
+显式 `_id` 必须具有相同约束，输入中缺省时仍会自动生成；其值必须是非空、有效 UTF-8 字符串。
 `_id` 字段和内置索引都不能修改或删除。
+
+自动 `_id` 为 128 bit：前 64 bit 是大端 Unix 毫秒时间戳，后 64 bit 来自 `crypto/rand`，
+输出为 32 位小写十六进制字符串。它采用时间前缀布局，不设置 UUID 版本位或变体位。
+不同毫秒的 ID 按时间排序；同一毫秒内由随机部分决定顺序，系统时钟回拨时不保证单调递增。
+唯一约束仍会检查碰撞，冲突时返回错误。
+
 
 | 约束 | 缺失 | null | 有值 |
 | --- | --- | --- | --- |
@@ -199,6 +210,7 @@ err = users.Filter(docdb.Map{
 
 有 true 的投影只包含显式 true 字段；全 false 投影仅排除所列字段。
 多字段排序按字段名字典序决定优先级，同值按 `_id` 升序；可用 true/false 或 1/-1 指定方向。
+Find 和 Aggregate 排序都将缺失/null 排在升序开头、降序末尾。
 Skip、Limit 为非负整数，Find 的 Limit=0 表示不限制。
 `$type` 只接受表中的类型字符串及 `null`，按实际存储类型匹配。
 查询表达式最多嵌套 100 层，循环条件返回错误。
@@ -282,7 +294,8 @@ rows, err := users.Aggregate(ctx, []docdb.Map{
 
 分组 `_id` 接受 nil 或 `$field`；累加器支持字段引用或数值常量。
 Count 返回 int64；Sum 按源类型使用 int64、uint64 或 float64，并检查溢出。
-Avg 返回 float64，Min/Max 保留源数值类型。缺失和 null 不参与数值累加。
+Avg 使用精确有理数累加并求平均，最终只舍入一次为 float64；Min/Max 保留源数值类型。
+缺失和 null 不参与数值累加。
 不同数值类别的聚合结果再次合并求和时返回错误。
 聚合 Limit 必须大于零。
 
@@ -338,4 +351,5 @@ DOCDB_BENCH=1 go test ./encoding/docdb -run '^TestStorageBenchmark$' -v -count=1
 
 测试覆盖类型边界、精确转换、null/缺失、畸形行、反射映射、结果隔离、
 Schema/索引迁移回滚、跨集合事务、写入故障、自定义 Codec、重放、快照和无效文件头校验。
+回归测试还覆盖跨进程文件锁、压实后锁保持、进程退出释放锁、UTF-8 元数据、空值排序和大整数平均值。
 对比基线及测量限制见 [BENCHMARK.md](BENCHMARK.md)，不承诺未经测量的性能收益。

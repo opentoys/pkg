@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math/big"
 	"reflect"
 	"sort"
 	"strings"
@@ -42,8 +43,9 @@ type accumulator struct {
 	expression any
 }
 type groupState struct {
-	doc    Map
-	counts map[string]int64
+	doc      Map
+	counts   map[string]int64
+	averages map[string]*big.Rat
 }
 
 func groupDocuments(visit func(func(any) error) error, spec Map) ([]Map, error) {
@@ -134,10 +136,19 @@ func groupDocuments(visit func(func(any) error) error, spec Map) ([]Map, error) 
 				if !exists || a.op == OpMin && cmp < 0 || a.op == OpMax && cmp > 0 {
 					g.doc[name] = v
 				}
-			case OpSum, OpAvg:
+			case OpAvg:
+				if g.averages == nil {
+					g.averages = map[string]*big.Rat{}
+				}
+				if g.averages[name] == nil {
+					g.averages[name] = new(big.Rat)
+				}
+				g.averages[name].Add(g.averages[name], r)
+				g.counts[name]++
+			case OpSum:
 				var n any
 				k := reflect.TypeOf(v).Kind()
-				if a.op == OpAvg || k == reflect.Float32 || k == reflect.Float64 {
+				if k == reflect.Float32 || k == reflect.Float64 {
 					f, _ := r.Float64()
 					n = f
 				} else if k >= reflect.Int && k <= reflect.Int64 {
@@ -157,7 +168,6 @@ func groupDocuments(visit func(func(any) error) error, spec Map) ([]Map, error) 
 				} else {
 					g.doc[name] = n
 				}
-				g.counts[name]++
 			}
 		}
 		return nil
@@ -175,7 +185,9 @@ func groupDocuments(visit func(func(any) error) error, spec Map) ([]Map, error) 
 		g := groups[k]
 		for name, a := range acc {
 			if a.op == OpAvg && g.counts[name] > 0 {
-				g.doc[name] = g.doc[name].(float64) / float64(g.counts[name])
+				sum := g.averages[name]
+				sum.Quo(sum, big.NewRat(g.counts[name], 1))
+				g.doc[name], _ = sum.Float64()
 			}
 			if _, ok := g.doc[name]; !ok {
 				if a.op == OpCount || a.op == OpSum {
@@ -350,7 +362,7 @@ func (c *Collection) Aggregate(ctx context.Context, pipeline []Map) ([]Map, erro
 				}
 				sort.SliceStable(docs, func(i, j int) bool {
 					for _, f := range opts.Sort {
-						n, _ := compare(docs[i][f.Field], docs[j][f.Field])
+						n := compareSort(docs[i][f.Field], docs[j][f.Field])
 						if n != 0 {
 							if f.Desc {
 								return n > 0

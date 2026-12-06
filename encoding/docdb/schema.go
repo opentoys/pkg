@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"unicode/utf8"
 )
 
 type ChangeOp uint8
@@ -77,7 +78,8 @@ type indexChange struct {
 	Type  string
 }
 
-func validName(s string) bool { return s != "" && !strings.HasPrefix(s, Op) }
+func validID(s string) bool   { return s != "" && utf8.ValidString(s) }
+func validName(s string) bool { return validID(s) && !strings.HasPrefix(s, Op) }
 func fieldsOf(d definition) []Field {
 	out := make([]Field, len(d.Fields))
 	for i, f := range d.Fields {
@@ -110,7 +112,7 @@ func makeCollection(d definition, rows map[string][]byte) (*collectionState, err
 			return nil, err
 		}
 		v, _, err := l.value(row, l.positions[Id]-1)
-		if err != nil || v != id || id == "" {
+		if err != nil || v != id || !validID(id) {
 			return nil, errors.New("docdb: row _id mismatch")
 		}
 	}
