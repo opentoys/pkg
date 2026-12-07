@@ -56,3 +56,20 @@ const (
 	OpSum   = "$sum"
 	OpCount = "$count"
 )
+
+func OpGtef[T any](n T) Map   { return Map{OpGte: n} }
+func OpGtf[T any](n T) Map    { return Map{OpGt: n} }
+func OpLtf[T any](n T) Map    { return Map{OpLt: n} }
+func OpLtef[T any](n T) Map   { return Map{OpLte: n} }
+func OpNef[T any](n T) Map    { return Map{OpNe: n} }
+func OpEqf[T any](n T) Map    { return Map{OpEq: n} }
+func OpInf[T any](n T) Map    { return Map{OpIn: n} }
+func OpNotInf[T any](n T) Map { return Map{OpNin: n} }
+func OpTypef[T any](n T) Map  { return Map{OpType: n} }
+func OpRegexf(n string) Map   { return Map{OpRegex: n} }
+func OpIncf[T any](n T) Map   { return Map{OpInc: n} }
+func OpDcrf[T any](n T) Map   { return Map{OpDcr: n} }
+
+func OpCountf(name, alias string) SelectField {
+	return SelectField{Field: name, Alias: alias, Op: OpCount}
+}

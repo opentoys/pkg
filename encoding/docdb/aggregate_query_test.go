@@ -76,7 +76,7 @@ func TestAggregateQueryErrors(t *testing.T) {
 		t.Fatal(bad)
 	}
 	reject(t, q.Find(ctx, nil))
-	reject(t, q.One(ctx, &[]Map{}))
+	must(t, q.One(ctx, &[]Map{}))
 	cancelled, cancel := context.WithCancel(ctx)
 	cancel()
 	var rows []Map

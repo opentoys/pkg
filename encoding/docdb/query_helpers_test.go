@@ -58,7 +58,7 @@ func TestOneAndPluckErrors(t *testing.T) {
 	c := createTest(t, db, Field{Name: "age", Type: TypeInt})
 	must(t, c.Insert(ctx, Map{Id: "a", "age": 3}))
 	reject(t, c.Filter(nil).One(ctx, nil))
-	reject(t, c.Filter(nil).One(ctx, &[]Map{}))
+	must(t, c.Filter(nil).One(ctx, &[]Map{}))
 	var v []string
 	reject(t, c.Filter(nil).Pluck(ctx, "missing", &v))
 	reject(t, c.Filter(nil).Pluck(ctx, "age", &v))

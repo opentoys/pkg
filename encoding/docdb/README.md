@@ -192,8 +192,7 @@ Insert 接受结构体、结构体指针和 `Map`，一批中可以混用。
 没有标签时使用 Go 字段名。匿名嵌入字段不展开，不支持 `omitempty`。
 支持指向受支持类型的单层指针表示 null。
 
-Find 仅支持非 nil 的 `*[]T`、`*[]*T`、`*[]Map`，T 为结构体。
-不支持单结构体或单 Map 目标。
+Find 支持非 nil 的结构体、`Map`、标量及 `[]T`、`[]*T`、`[]Map` 指针。单值目标读取排序和跳过后的第一行，空结果返回 `ErrNotFound`；标量目标要求选择一个字段。`One` 和 `Scan` 使用同样的目标类型，但将 Limit 设为 1。
 结构体可以只声明部分 Schema 字段，声明不存在的字段则报错。
 缺失、null、未投影字段输出零值，指针输出 nil；Map 保留缺失和 null 的区别。
 结构体直接从 bytes 写入，全部成功后才替换目标切片；无结果返回非 nil 空切片。
@@ -238,7 +237,7 @@ var names []string
 err = users.Filter(docdb.Map{docdb.OpSort: []docdb.SortField{{Field: "name", Direction: docdb.OpAsc}}}).Pluck(ctx, "name", &names)
 ```
 
-`One` 接受结构体或 `docdb.Map` 的非 nil 指针，强制 Limit=1，并保留其他查询选项；无匹配时返回 `ErrNotFound`，不修改目标。
+`One` 和 `Scan` 复用 `Find` 并将 Limit 设为 1，保留其他查询选项且不修改原查询。单值目标无匹配时返回 `ErrNotFound`，不修改目标；切片目标最多包含一行。
 `Pluck` 接受支持类型（或指针、`any`）的切片指针，普通查询只提取指定字段，分组查询从结果中提取字段；保留过滤、排序、Skip 和 Limit；字段缺失或 null 对应零值，指针对应 nil。无匹配时返回非 nil 空切片，字段不存在或类型不兼容返回错误，失败不修改目标。
 两个方法都不会修改原 Query；排序和分页规则与 Find 相同。
 
@@ -346,6 +345,17 @@ err = users.Filter(docdb.Map{
 `SelectField` 的普通字段不设置 `Op`；支持 `OpCount`、`OpSum`、`OpAvg`、`OpMin` 和 `OpMax`。未设置 `Alias` 时输出字段名使用 `Field`。输出名不可重复；未知字段、非法操作以及分组中未列入 `OpGroup` 的普通字段会返回错误。只有聚合项而没有 `OpGroup` 时，所有匹配行组成一个全局分组。
 
 `OpCount` 的 `Field` 为 `"*"` 时统计所有行，指定字段时只统计非缺失、非 null 的值。空输入的全局计数为 0，其他聚合为 null；带分组的空输入返回空结果。Sum 返回 int64、uint64 或 float64 并检查溢出；Avg 以精确有理数计算，最终转换为 float64；Min/Max 保留源数值类型。非数值参与数值聚合时返回错误。
+
+单列查询可以直接将第一行写入标量，`Find`、`Scan` 和 `One` 均可使用：
+
+```go
+var total int
+err = users.Filter(docdb.Map{
+    docdb.OpSelect: []docdb.SelectField{{Field: "*", Op: docdb.OpCount}},
+}).Find(ctx, &total)
+```
+
+标量查询要求恰好一个选择项，三个方法均读取第一行；无结果返回 `ErrNotFound`。缺失或 null 写入零值，数值转换必须精确；错误时不修改目标。
 
 `Find`、`One` 和 `Pluck` 均支持聚合。`Pluck` 在分组查询中从最终结果提取输出字段或别名，不改变聚合选择项。查询句柄复制输入表达式，可重复使用。
 

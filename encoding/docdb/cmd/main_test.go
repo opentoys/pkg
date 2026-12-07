@@ -8,6 +8,8 @@ import (
 	"github.com/opentoys/pkg/encoding/docdb"
 )
 
+type Field = docdb.SelectField
+
 type Customer struct {
 	Id         string `docdb:"_id"`
 	Name       string `docdb:"name"`
@@ -24,6 +26,11 @@ func TestXxx(t *testing.T) {
 	if e != nil {
 		panic(e)
 	}
+
+	db.RegisterOperator("maxn", func(value any, exists bool, operand any) (ok bool, e error) {
+		return
+	})
+
 	users := db.Collection("users")
 	if e = users.AutoSchema(ctx, &Customer{}); e != nil {
 		panic(e)
@@ -52,14 +59,13 @@ func TestXxx(t *testing.T) {
 	var sum struct {
 		Total int `docdb:"total"`
 	}
-
 	if e = users.Filter(docdb.Map{}).
 		Where(docdb.Map{
-			"age": docdb.Map{docdb.OpLt: 18},
+			"age": docdb.OpLtef(uint8(18)),
 		}).
-		Select(docdb.SelectField{Field: "*", Alias: "total", Op: docdb.OpCount}).
+		Select(docdb.OpCountf("*", "total"), Field{Field: "name"}).
 		One(ctx, &sum); e != nil {
-		return
+		panic(e)
 	}
-	fmt.Println(sum.Total)
+	fmt.Println(sum)
 }

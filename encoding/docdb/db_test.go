@@ -223,7 +223,7 @@ func TestStructIO(t *testing.T) {
 	}{}, struct{ Unknown int }{}, struct{ User }{}} {
 		reject(t, c.Insert(ctx, input))
 	}
-	for _, dest := range []any{nil, users, (*[]User)(nil), &User{}, new([]int), new([]struct{ Unknown int })} {
+	for _, dest := range []any{nil, users, (*[]User)(nil), new([]int), new([]struct{ Unknown int })} {
 		reject(t, c.Filter(nil).Find(ctx, dest))
 	}
 	type Small struct {

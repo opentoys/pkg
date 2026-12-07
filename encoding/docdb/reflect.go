@@ -158,8 +158,26 @@ func (q *Query) Find(ctx context.Context, dest any) error {
 		return q.err
 	}
 	target := reflect.ValueOf(dest)
-	if !target.IsValid() || target.Kind() != reflect.Pointer || target.IsNil() || target.Elem().Kind() != reflect.Slice {
-		return errors.New("docdb: Find requires non-nil pointer to slice")
+	if !target.IsValid() || target.Kind() != reflect.Pointer || target.IsNil() {
+		return errors.New("docdb: Find requires a non-nil pointer")
+	}
+	value := target.Elem()
+	if supported(value.Type()) {
+		return q.scanScalar(ctx, value)
+	}
+	if value.Kind() == reflect.Struct || value.Type() == reflect.TypeOf(Map{}) {
+		result := reflect.New(reflect.SliceOf(value.Type()))
+		if err := q.Find(ctx, result.Interface()); err != nil {
+			return err
+		}
+		if result.Elem().Len() == 0 {
+			return ErrNotFound
+		}
+		value.Set(result.Elem().Index(0))
+		return nil
+	}
+	if value.Kind() != reflect.Slice {
+		return errors.New("docdb: Find requires a pointer to a slice, struct, Map or scalar")
 	}
 	slice := target.Elem()
 	elem := slice.Type().Elem()
@@ -229,34 +247,43 @@ func (q *Query) Find(ctx context.Context, dest any) error {
 	return nil
 }
 
+// Scan writes at most one query result to a destination supported by Find.
+func (q *Query) Scan(ctx context.Context, dest any) error { return q.Limit(1).Find(ctx, dest) }
+
+func (q *Query) scanScalar(ctx context.Context, target reflect.Value) error {
+	filter, opts, err := findQuery(q.filter)
+	if err != nil {
+		return err
+	}
+	if !opts.HasSelect || len(opts.Projection) != 1 {
+		return errors.New("docdb: scalar result requires exactly one selected field")
+	}
+	docs, err := q.documents(ctx, filter, opts)
+	if err != nil {
+		return err
+	}
+	if len(docs) == 0 {
+		return ErrNotFound
+	}
+	name := outputName(opts.Projection[0])
+	value := docs[0][name]
+	if value == nil {
+		target.SetZero()
+		return nil
+	}
+	value, err = exact(value, target.Type())
+	if err != nil {
+		return fmt.Errorf("docdb: decode field %q: %w", name, err)
+	}
+	target.Set(reflect.ValueOf(value))
+	return nil
+}
+
 // ErrNotFound indicates that One found no matching document.
 var ErrNotFound = errors.New("docdb: document not found")
 
-// One returns the first matching document, overriding the query limit.
-func (q *Query) One(ctx context.Context, dest any) error {
-	if q.err != nil {
-		return q.err
-	}
-	target := reflect.ValueOf(dest)
-	if !target.IsValid() || target.Kind() != reflect.Pointer || target.IsNil() || (target.Elem().Kind() != reflect.Struct && target.Elem().Type() != reflect.TypeOf(Map{})) {
-		return errors.New("docdb: One requires a non-nil pointer to a struct or Map")
-	}
-	filter := make(Map, len(q.filter)+1)
-	for k, v := range q.filter {
-		filter[k] = v
-	}
-	filter[OpLimit] = 1
-	one := &Query{collection: q.collection, filter: filter}
-	result := reflect.New(reflect.SliceOf(target.Elem().Type()))
-	if err := one.Find(ctx, result.Interface()); err != nil {
-		return err
-	}
-	if result.Elem().Len() == 0 {
-		return ErrNotFound
-	}
-	target.Elem().Set(result.Elem().Index(0))
-	return nil
-}
+// One writes at most one query result to a destination supported by Find.
+func (q *Query) One(ctx context.Context, dest any) error { return q.Limit(1).Find(ctx, dest) }
 
 // Pluck returns one field from each matching document, overriding projection.
 func (q *Query) Pluck(ctx context.Context, field string, dest any) error {
