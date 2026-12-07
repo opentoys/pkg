@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"fmt"
+	"regexp"
+	"strings"
 	"testing"
 
 	"github.com/opentoys/pkg/encoding/docdb"
@@ -27,7 +29,16 @@ func TestXxx(t *testing.T) {
 		panic(e)
 	}
 
-	db.RegisterOperator("maxn", func(value any, exists bool, operand any) (ok bool, e error) {
+	db.RegisterOperator("$like", func(value any, exists bool, operand any) (ok bool, e error) {
+		v, ok := value.(string)
+		if !ok {
+			return
+		}
+		o, ok := operand.(string)
+		if !ok {
+			return
+		}
+		ok = strings.Contains(v, o)
 		return
 	})
 
@@ -61,10 +72,12 @@ func TestXxx(t *testing.T) {
 	}
 	if e = users.Filter(docdb.Map{}).
 		Where(docdb.Map{
-			"age": docdb.OpLtef(uint8(18)),
+			"_id":  docdb.OpRegexf(regexp.MustCompile("a8")),
+			"age":  docdb.OpLtef(uint8(18)),
+			"name": docdb.Map{"$like": "12"},
 		}).
-		Select(docdb.OpCountf("*", "total"), Field{Field: "name"}).
-		One(ctx, &sum); e != nil {
+		Select(docdb.OpCountf("*", "total")).
+		Find(ctx, &sum); e != nil {
 		panic(e)
 	}
 	fmt.Println(sum)

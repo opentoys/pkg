@@ -1,5 +1,7 @@
 package docdb
 
+import "regexp"
+
 // SelectField selects a source field or computes an aggregate under Alias.
 type SelectField struct {
 	Field string
@@ -66,9 +68,10 @@ func OpEqf[T any](n T) Map    { return Map{OpEq: n} }
 func OpInf[T any](n T) Map    { return Map{OpIn: n} }
 func OpNotInf[T any](n T) Map { return Map{OpNin: n} }
 func OpTypef[T any](n T) Map  { return Map{OpType: n} }
-func OpRegexf(n string) Map   { return Map{OpRegex: n} }
 func OpIncf[T any](n T) Map   { return Map{OpInc: n} }
 func OpDcrf[T any](n T) Map   { return Map{OpDcr: n} }
+
+func OpRegexf(n *regexp.Regexp) Map { return Map{OpRegex: n} }
 
 func OpCountf(name, alias string) SelectField {
 	return SelectField{Field: name, Alias: alias, Op: OpCount}

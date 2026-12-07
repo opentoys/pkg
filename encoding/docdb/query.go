@@ -30,6 +30,11 @@ func cloneExpression(v any, depth int) (any, error) {
 		return nil, nil
 	}
 	switch v := v.(type) {
+	case *regexp.Regexp:
+		if v == nil {
+			return nil, errors.New("docdb: nil regular expression")
+		}
+		return v.Copy(), nil
 	case []SelectField:
 		return append([]SelectField{}, v...), nil
 	case []SortField:
@@ -216,21 +221,28 @@ func (matcher *matcher) match(d any, q Map) (bool, error) {
 				}
 				m = exists == wantExists
 			case OpRegex:
-				pattern, ok := want.(string)
-				if !ok {
-					return false, errors.New("docdb: $regex requires a string")
-				}
-				re := matcher.regexps[pattern]
-				if re == nil {
-					var err error
-					re, err = regexp.Compile(pattern)
-					if err != nil {
-						return false, fmt.Errorf("docdb: invalid $regex: %w", err)
+				var re *regexp.Regexp
+				switch pattern := want.(type) {
+				case *regexp.Regexp:
+					if pattern == nil {
+						return false, errors.New("docdb: nil regular expression")
 					}
-					if matcher.regexps == nil {
-						matcher.regexps = make(map[string]*regexp.Regexp)
+					re = pattern
+				case string:
+					re = matcher.regexps[pattern]
+					if re == nil {
+						var err error
+						re, err = regexp.Compile(pattern)
+						if err != nil {
+							return false, fmt.Errorf("docdb: invalid $regex: %w", err)
+						}
+						if matcher.regexps == nil {
+							matcher.regexps = make(map[string]*regexp.Regexp)
+						}
+						matcher.regexps[pattern] = re
 					}
-					matcher.regexps[pattern] = re
+				default:
+					return false, errors.New("docdb: $regex requires a string or compiled regular expression")
 				}
 				str, ok := actual.(string)
 				m = exists && ok && re.MatchString(str)

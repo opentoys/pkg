@@ -256,11 +256,43 @@ err = query.Find(ctx, &usersPage)
 `Filter` 返回的 `Query` 支持链式调用：多次 `Where` 与原过滤条件用 AND 组合，`Select` 和 `Group` 覆盖之前的选择项和分组字段；多次 `Sort` 按调用顺序增加排序字段。每个链式方法返回新的查询，原查询可继续复用。
 
 多字段排序按照 `[]SortField` 中的顺序执行，方向使用 `OpAsc` 或 `OpDesc`。排序作用于输出字段和别名，缺失/null 排在升序开头、降序末尾。普通查询的同值保持源记录的 `_id` 顺序。Skip、Limit 为非负整数，Limit=0 表示不限制。
+`$regex` 接受正则表达式字符串或预先编译的 `*regexp.Regexp`。字符串在每次查询执行时编译并在该次执行中复用；预编译正则可跨多次执行复用。
 `$type` 只接受表中的类型字符串及 `null`，按实际存储类型匹配。
 查询表达式最多嵌套 100 层，循环条件返回错误。
 
 可用 `db.RegisterOperator("$custom", fn)` 注册自定义字段谓词。
-谓词签名为 `func(value any, exists bool, operand any) (bool, error)`。
+谓词签名为 `func(value any, exists bool, operand any) (bool, error)`：
+
+- `value` 是当前记录中被查询字段的值，类型由 Schema 决定；字段缺失或值为 null 时均为 `nil`。
+- `exists` 表示字段是否存在：缺失时为 `false`，显式存储 null 时为 `true`。
+- `operand` 是查询中操作符右侧的参数，例如 `{"$prefix": "A"}` 中的 `"A"`。
+- 返回 `true` 表示当前记录匹配；返回 `error` 会终止整个操作。
+
+例如，为字符串字段注册前缀匹配操作符（需导入 `fmt` 和 `strings`）：
+
+```go
+err = db.RegisterOperator("$prefix", func(value any, exists bool, operand any) (bool, error) {
+    prefix, ok := operand.(string)
+    if !ok {
+        return false, fmt.Errorf("$prefix requires a string operand")
+    }
+    if !exists || value == nil {
+        return false, nil
+    }
+    text, ok := value.(string)
+    return ok && strings.HasPrefix(text, prefix), nil
+})
+if err != nil {
+    return err
+}
+
+var rows []docdb.Map
+err = users.Filter(docdb.Map{
+    "name": docdb.Map{"$prefix": "A"},
+}).Find(ctx, &rows)
+```
+
+对每条记录，上例的 `value` 是该记录的 `name`，`exists` 表示它是否包含 `name`，`operand` 是 `"A"`。
 不能覆盖内置操作符；自定义谓词接收隔离的原生类型值，返回错误会终止查询。
 回调在查询持锁期间执行，不能直接或间接调用同一数据库的方法；自定义 Codec 也有相同限制。例如，查询 `users` 时，谓词内再次调用 `users.Insert` 会等待外层查询释放锁，而外层查询又在等待谓词返回，造成死锁。应让回调只处理传入的数据，待查询结束后再根据结果执行数据库操作。
 
