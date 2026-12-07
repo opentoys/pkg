@@ -29,6 +29,7 @@ go get github.com/opentoys/pkg
 | [`net/httpx`](net/httpx/README.md) | HTTP 客户端和请求构造 |
 | [`net/webx`](net/webx/README.md) | HTTP 中间件、路由前缀和 JSON 响应 |
 | [`runtimex`](runtimex) | 调用栈信息 |
+| [`runtimex/validate`](runtimex/validate/README.md) | 结构体标签参数校验 |
 | [`slicex`](slicex) | 切片元素访问 |
 | [`stringx/hash`](stringx/hash)、[`stringx/uuid`](stringx/uuid) | 哈希和 UUID 字符串 |
 | [`zipfs`](zipfs) | 将 ZIP 文件作为文件系统或 HTTP 文件服务 |
