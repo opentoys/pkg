@@ -314,7 +314,7 @@ flowchart LR
     B --> C[Schema 变更日志：保留 Op]
     D[数据写入 / 跨集合事务] --> E[校验并暂存二进制行]
     E --> F[数据日志：携带 bytes]
-    C --> G[Codec 编码 + 长度 + CRC]
+    C --> G[内部二进制编码 + 可选 Codec + 长度和 CRC]
     F --> G
     G --> H[Write + Sync]
     H --> I[一起发布内存状态]
@@ -323,22 +323,23 @@ flowchart LR
     L[Open] --> M[按日志顺序重放 Schema 和数据]
 ```
 
-格式标识为 `DDB` 加格式字节 `1`，保留长度与头部/载荷 CRC 封装。
+格式标识为 `DDB` 加格式字节 `2`，保留长度与头部/载荷 CRC 封装。
 这个字节是文件格式标识，与 Schema 版本无关。
-默认 Codec 为 JSON，行的 `[]byte` 在日志和快照中编码为 Base64，字段本身不会经过 JSON 转换。
+内部以二进制编码日志和快照，Schema 元数据使用 JSON，行的 `[]byte` 直接保存在二进制记录中；默认不使用外部 Codec。
 尾部不完整记录可截断恢复；完整但校验错误、行损坏或 Schema 日志非法则返回错误。
 
 ```go
 db, err := docdb.Open("data.db",
-    docdb.WithCodec("zip", docdb.JsonZip{}),
+    docdb.WithCodec("zip", docdb.GzipCodec{}),
     docdb.WithCompactionThreshold(0.5),
 )
 ```
 
-`Codec` 提供 `Marshal(any) ([]byte, error)` 和 `Unmarshal([]byte, any) error`。
-自定义实现须完整往返传入的类型化日志/快照结构，包括 bytes。
-每次重开都必须注册文件用过的 Codec；`WithCodecDecoder` 只注册读端，
-不改变新日志的默认 JSON 写入格式。JsonZip 会压缩大于 8 KiB 的 JSON 记录。
+`Codec` 提供 `Encode([]byte) ([]byte, error)` 和 `Decode([]byte) ([]byte, error)`，
+后者必须还原前者的原始 bytes，可用于压缩或认证加密。每次重开都必须使用 `WithCodec` 注册文件用过的 Codec；
+它也会用于新写入的记录。GzipCodec 会压缩大于 8 KiB 的二进制记录。
+
+**兼容性：** Codec 接口和记录格式已变更；已有自定义实现需要改为 bytes 接口，旧数据文件不能直接读取。
 
 文件大于 32 MiB 且过期比例达到阈值时尝试自动压实，也可显式 `db.Compact()`。
 压实保存完整当前 Schema、全部行和用户索引定义，重开时重建索引。

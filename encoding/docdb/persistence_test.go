@@ -3,7 +3,6 @@ package docdb
 import (
 	"bytes"
 	"encoding/binary"
-	"encoding/gob"
 	"encoding/json"
 	"errors"
 	"io"
@@ -15,24 +14,26 @@ import (
 	"testing"
 )
 
-type gobCodec struct{}
+type xorCodec struct{}
 
-func (gobCodec) Marshal(v any) ([]byte, error) {
-	var b bytes.Buffer
-	err := gob.NewEncoder(&b).Encode(v)
-	return b.Bytes(), err
+func (xorCodec) Encode(b []byte) ([]byte, error) {
+	out := append([]byte(nil), b...)
+	for i := range out {
+		out[i] ^= 0xa5
+	}
+	return out, nil
 }
-func (gobCodec) Unmarshal(b []byte, v any) error { return gob.NewDecoder(bytes.NewReader(b)).Decode(v) }
+func (c xorCodec) Decode(b []byte) ([]byte, error) { return c.Encode(b) }
 
 type failCodec struct{ fail bool }
 
-func (c *failCodec) Marshal(v any) ([]byte, error) {
+func (c *failCodec) Encode(b []byte) ([]byte, error) {
 	if c.fail {
 		return nil, errors.New("codec failed")
 	}
-	return json.Marshal(v)
+	return b, nil
 }
-func (c *failCodec) Unmarshal(b []byte, v any) error { return json.Unmarshal(b, v) }
+func (*failCodec) Decode(b []byte) ([]byte, error) { return b, nil }
 
 type failingFile struct{ short, sync bool }
 
@@ -50,7 +51,7 @@ func TestPersistenceCodecs(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
 		codec Codec
-	}{{"json", nil}, {"zip", JsonZip{}}, {"gob", gobCodec{}}} {
+	}{{"json", nil}, {"zip", GzipCodec{}}, {"xor", xorCodec{}}} {
 		t.Run(tc.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "db")
 			var opts []Option
@@ -86,7 +87,7 @@ func TestPersistenceCodecs(t *testing.T) {
 			}
 			raw, err := os.ReadFile(path)
 			must(t, err)
-			if !bytes.Equal(raw[:4], []byte{'D', 'D', 'B', 1}) {
+			if !bytes.Equal(raw[:4], []byte{'D', 'D', 'B', 2}) {
 				t.Fatal(raw[:4])
 			}
 			if tc.codec != nil {
@@ -170,7 +171,7 @@ func TestCodecFailureAndSchemaRollback(t *testing.T) {
 	must(t, c.Insert(ctx, Map{"n": 2}))
 }
 func TestInvalidHeadersPreserveFile(t *testing.T) {
-	for _, data := range [][]byte{[]byte("X"), []byte("DX"), []byte("DDX"), []byte("DDB\x02partial"), append([]byte("invalid"), make([]byte, 40)...)} {
+	for _, data := range [][]byte{[]byte("X"), []byte("DX"), []byte("DDX"), []byte("DDB\x01partial"), append([]byte("invalid"), make([]byte, 40)...)} {
 		path := filepath.Join(t.TempDir(), "invalid")
 		must(t, os.WriteFile(path, data, 0600))
 		_, err := Open(path)
@@ -240,15 +241,15 @@ func TestMalformedReplay(t *testing.T) {
 }
 func TestCodecOptions(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "db")
-	for _, option := range []Option{nil, WithCompactionThreshold(0), WithCodec("json", JsonZip{}), WithCodec("x", nil), WithCodec("x", (*failCodec)(nil))} {
+	for _, option := range []Option{nil, WithCompactionThreshold(0), WithCodec("x", nil), WithCodec("x", (*failCodec)(nil))} {
 		_, err := Open(path, option)
 		reject(t, err)
 	}
-	db := openTest(t, WithCodec("zip", JsonZip{}))
+	db := openTest(t, WithCodec("zip", GzipCodec{}))
 	c := createTest(t, db)
 	must(t, c.Insert(ctx, Map{}))
 	must(t, db.Close())
-	reopened, err := Open(db.path, WithCodecDecoder("zip", JsonZip{}))
+	reopened, err := Open(db.path, WithCodec("zip", GzipCodec{}))
 	must(t, err)
 	defer reopened.Close()
 	must(t, reopened.Collection("items").Insert(ctx, Map{}))
@@ -315,5 +316,36 @@ func TestSchemaLogContainsOperationsOnlyInRequests(t *testing.T) {
 	must(t, err)
 	if bytes.Contains(b, []byte(`"Op"`)) {
 		t.Fatal("current definition stores operations")
+	}
+}
+
+func TestBinaryRecordContainsRawRow(t *testing.T) {
+	row := []byte("unique raw bytes \x00\xff\x01")
+	record := codecRecord{Batch: &aofBatch{Operations: []aofOperation{{Collection: "c", ID: "id", Row: row, Insert: true}}}}
+	b, err := (&DB{}).customRecord(record)
+	must(t, err)
+	if !bytes.Contains(b, row) {
+		t.Fatal("row was transformed")
+	}
+	decoded, err := (&DB{}).decodeRecord(b[headerSize:])
+	must(t, err)
+	if !bytes.Equal(decoded.Batch.Operations[0].Row, row) {
+		t.Fatal("row changed")
+	}
+}
+
+func TestMalformedBinaryRecord(t *testing.T) {
+	record := codecRecord{Batch: &aofBatch{Operations: []aofOperation{{Collection: "c", ID: "id", Row: []byte{1, 2, 3}, Insert: true}}}}
+	b, err := recordEncode(record)
+	must(t, err)
+	for i := range b {
+		if _, err := recordDecode(b[:i]); err == nil {
+			t.Fatalf("accepted truncated record at %d", i)
+		}
+	}
+	for _, b := range [][]byte{{2, 0xff}, {2, 1, 0, 0, 8}, {3, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 1}, append(b, 0)} {
+		if _, err := recordDecode(b); err == nil {
+			t.Fatalf("accepted malformed record %x", b)
+		}
 	}
 }

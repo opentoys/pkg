@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"compress/gzip"
 	"encoding/binary"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"hash/crc32"
@@ -12,57 +11,48 @@ import (
 	"reflect"
 )
 
-// JsonZip compresses JSON records larger than 8 KiB.
-type JsonZip struct{}
+// GzipCodec compresses byte records larger than 8 KiB.
+type GzipCodec struct{}
 
-func (s JsonZip) Marshal(v any) (buf []byte, e error) {
-	buf, e = json.Marshal(v)
-	if e != nil {
-		return
+func (GzipCodec) Encode(data []byte) ([]byte, error) {
+	if len(data) <= 8192 {
+		return append([]byte{0}, data...), nil
 	}
-	if len(buf) <= 8192 {
-		return append([]byte{0}, buf...), nil
+	var buf bytes.Buffer
+	buf.WriteByte(1)
+	w := gzip.NewWriter(&buf)
+	if _, err := w.Write(data); err != nil {
+		return nil, err
 	}
-	var bs bytes.Buffer
-	bs.WriteByte(1)
-	gw := gzip.NewWriter(&bs)
-	if _, e = gw.Write(buf); e != nil {
-		return nil, e
+	if err := w.Close(); err != nil {
+		return nil, err
 	}
-	if e = gw.Close(); e != nil {
-		return nil, e
-	}
-	return bs.Bytes(), nil
+	return buf.Bytes(), nil
 }
 
-func (s JsonZip) Unmarshal(data []byte, v any) (e error) {
+func (GzipCodec) Decode(data []byte) ([]byte, error) {
 	if len(data) == 0 {
-		return errors.New("docdb: empty JsonZip record")
+		return nil, errors.New("docdb: empty Gzip record")
 	}
 	if data[0] == 0 {
-		return json.Unmarshal(data[1:], v)
+		return data[1:], nil
 	}
 	if data[0] != 1 {
-		return errors.New("docdb: invalid JsonZip marker")
+		return nil, errors.New("docdb: invalid Gzip marker")
 	}
-	gr, e := gzip.NewReader(bytes.NewReader(data[1:]))
-	if e != nil {
-		return
+	r, err := gzip.NewReader(bytes.NewReader(data[1:]))
+	if err != nil {
+		return nil, err
 	}
-	defer gr.Close()
-	buf, e := io.ReadAll(gr)
-	if e != nil {
-		return
-	}
-	return json.Unmarshal(buf, v)
+	defer r.Close()
+	return io.ReadAll(r)
 }
 
-// Codec serializes database records. Implementations must round-trip the supplied typed log and snapshot structs,
-// including []byte rows, without changing their contents. Codec methods must not
-// call methods on the same database while encoding or decoding its records.
+// Codec transforms serialized records. Decode must reverse Encode exactly.
+// Codec methods must not call methods on the same database.
 type Codec interface {
-	Marshal(any) ([]byte, error)
-	Unmarshal([]byte, any) error
+	Encode([]byte) ([]byte, error)
+	Decode([]byte) ([]byte, error)
 }
 
 // WithCodec registers and selects a named codec for new AOF and compacted records.
@@ -71,15 +61,11 @@ func WithCodec(name string, codec Codec) Option {
 	return func(db *DB) { registerCodec(db, name, codec); db.codecName = name }
 }
 
-// WithCodecDecoder registers a codec for reading records without selecting it for writes.
-func WithCodecDecoder(name string, codec Codec) Option {
-	return func(db *DB) { registerCodec(db, name, codec) }
-}
 func registerCodec(db *DB, name string, codec Codec) {
 	if db.codecErr != nil {
 		return
 	}
-	if name == "" || len(name) > 255 || name == "json" || codec == nil {
+	if name == "" || len(name) > 255 || codec == nil {
 		db.codecErr = errors.New("docdb: invalid codec")
 		return
 	}
@@ -101,7 +87,7 @@ func registerCodec(db *DB, name string, codec Codec) {
 	db.codecs[name] = codec
 }
 
-var recordMagic = [4]byte{'D', 'D', 'B', 1}
+var recordMagic = [4]byte{'D', 'D', 'B', 2}
 
 type codecRecord struct {
 	Batch    *aofBatch
@@ -109,23 +95,23 @@ type codecRecord struct {
 }
 
 func (db *DB) customRecord(record codecRecord) ([]byte, error) {
-	name := db.codecName
-	var encoded []byte
-	var err error
-	if name == "" {
-		name = "json"
-		encoded, err = json.Marshal(record)
-	} else {
-		encoded, err = db.codecs[name].Marshal(record)
-	}
+	encoded, err := recordEncode(record)
 	if err != nil {
-		return nil, fmt.Errorf("docdb: codec %q encode: %w", db.codecName, err)
+		return nil, err
 	}
-	b := make([]byte, headerSize+1+len(name)+len(encoded))
+	name := db.codecName
+	if name != "" {
+		var err error
+		encoded, err = db.codecs[name].Encode(encoded)
+		if err != nil {
+			return nil, fmt.Errorf("docdb: codec %q encode: %w", name, err)
+		}
+	}
+	b := make([]byte, headerSize+2+len(name)+len(encoded))
 	p := b[headerSize:]
-	p[0] = byte(len(name))
-	copy(p[1:], name)
-	copy(p[1+len(name):], encoded)
+	p[0], p[1] = 0, byte(len(name))
+	copy(p[2:], name)
+	copy(p[2+len(name):], encoded)
 	copy(b, recordMagic[:])
 	binary.BigEndian.PutUint64(b[4:12], uint64(len(p)))
 	binary.BigEndian.PutUint32(b[12:16], crc32.ChecksumIEEE(p))
@@ -134,23 +120,28 @@ func (db *DB) customRecord(record codecRecord) ([]byte, error) {
 }
 func (db *DB) decodeRecord(payload []byte) (codecRecord, error) {
 	var record codecRecord
-	if len(payload) < 1 || payload[0] == 0 || len(payload) < 1+int(payload[0]) {
+	if len(payload) < 2 {
 		return record, errors.New("docdb: invalid codec record")
 	}
-	name := string(payload[1 : 1+int(payload[0])])
-	var err error
-	if name == "json" {
-		err = json.Unmarshal(payload[1+int(payload[0]):], &record)
-	} else if codec, ok := db.codecs[name]; ok {
-		err = codec.Unmarshal(payload[1+int(payload[0]):], &record)
-	} else {
-		return record, fmt.Errorf("docdb: codec %q not registered", name)
+	if payload[0] != 0 {
+		return record, errors.New("docdb: unsupported record format")
 	}
-	if err != nil {
-		return record, fmt.Errorf("docdb: codec %q decode: %w", name, err)
-	}
-	if (record.Batch == nil) == (record.Snapshot == nil) {
+	n := int(payload[1])
+	if len(payload) < 2+n {
 		return record, errors.New("docdb: invalid codec record")
 	}
-	return record, nil
+	name := string(payload[2 : 2+n])
+	payload = payload[2+n:]
+	if name != "" {
+		codec, ok := db.codecs[name]
+		if !ok {
+			return record, fmt.Errorf("docdb: codec %q not registered", name)
+		}
+		var err error
+		payload, err = codec.Decode(payload)
+		if err != nil {
+			return record, fmt.Errorf("docdb: codec %q decode: %w", name, err)
+		}
+	}
+	return recordDecode(payload)
 }

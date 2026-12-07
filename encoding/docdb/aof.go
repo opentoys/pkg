@@ -45,7 +45,7 @@ func (db *DB) commitPending(ctx context.Context, pending map[string]map[string][
 				continue
 			}
 			batch.Operations = append(batch.Operations, aofOperation{Collection: name, ID: id, Row: row, Insert: old == nil, Delete: row == nil})
-			liveDelta += int64(len(row)-len(old)) * 4 / 3
+			liveDelta += int64(len(row) - len(old))
 			if old == nil {
 				liveDelta += int64(len(id) + 8)
 			}

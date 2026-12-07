@@ -11,14 +11,14 @@ import (
 
 type cancelCodec struct{ cancel context.CancelFunc }
 
-func (c *cancelCodec) Marshal(v any) ([]byte, error) {
-	b, err := (JsonZip{}).Marshal(v)
+func (c *cancelCodec) Encode(v []byte) ([]byte, error) {
+	b, err := (GzipCodec{}).Encode(v)
 	if c.cancel != nil {
 		c.cancel()
 	}
 	return b, err
 }
-func (*cancelCodec) Unmarshal(b []byte, v any) error { return (JsonZip{}).Unmarshal(b, v) }
+func (*cancelCodec) Decode(b []byte) ([]byte, error) { return (GzipCodec{}).Decode(b) }
 
 type blockedWrite struct {
 	*os.File
