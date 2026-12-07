@@ -33,6 +33,10 @@ func convert(v interface{}, isPrice bool) string {
 	if err != nil {
 		return maximum
 	}
+	switch v.(type) {
+	case float32, float64, *big.Float:
+		s = strings.TrimRight(strings.TrimRight(s, "0"), ".")
+	}
 
 	negative := false
 	if strings.HasPrefix(s, "-") {

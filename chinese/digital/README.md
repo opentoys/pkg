@@ -14,7 +14,7 @@ digital.DigitalConvert("0.001")  // "零点零零壹"
 digital.DigitalConvert(-123)     // "负壹佰贰拾叁"
 ```
 
-`DigitalConvert` 使用大写数字逐位读出小数部分，不添加“元”。
+`DigitalConvert` 使用大写数字逐位读出小数部分，不添加“元”。浮点数转换时省略末尾的零；字符串输入保留小数末尾的零。
 
 ## 金额转中文大写
 
