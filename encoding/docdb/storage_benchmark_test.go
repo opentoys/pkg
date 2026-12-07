@@ -93,7 +93,7 @@ func TestStorageBenchmark(t *testing.T) {
 				return err
 			}},
 			{"aggregate", func() error {
-				_, err := cols[0].Aggregate(ctx, []Map{{OpGroup: Map{Id: nil, "n": Map{OpCount: Map{}}}}})
+				_, err := aggregateForTest(cols[0], ctx, []Map{{OpGroup: Map{Id: nil, "n": Map{OpCount: Map{}}}}})
 				return err
 			}},
 		}
@@ -101,7 +101,7 @@ func TestStorageBenchmark(t *testing.T) {
 			name string
 			run  func() error
 		}{"group", func() error {
-			_, err := cols[0].Aggregate(ctx, []Map{{OpGroup: Map{Id: "$f01", "n": Map{OpCount: Map{}}}}})
+			_, err := aggregateForTest(cols[0], ctx, []Map{{OpGroup: Map{Id: "$f01", "n": Map{OpCount: Map{}}}}})
 			return err
 		}})
 

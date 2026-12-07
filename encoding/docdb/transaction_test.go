@@ -63,7 +63,7 @@ func TestTransactionOverlayVisibilityAndAtomicity(t *testing.T) {
 				{{OpGroup: Map{Id: nil, "count": Map{OpCount: Map{}}}}},
 				{{OpMatch: Map{"n": Map{OpGt: 0}}}, {OpGroup: Map{Id: nil, "count": Map{OpCount: Map{}}, "sum": Map{OpSum: "$n"}}}},
 			} {
-				rows, err := tc.Aggregate(ctx, pipeline)
+				rows, err := aggregateForTest(tc, ctx, pipeline)
 				must(t, err)
 				if rows[0]["count"] != int64(3) {
 					t.Fatal(rows)

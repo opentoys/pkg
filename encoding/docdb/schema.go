@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"sync"
 	"unicode/utf8"
@@ -295,6 +296,11 @@ func (c *Collection) schemaWrite(ctx context.Context, change schemaChange) error
 	db := c.db
 	db.mu.Lock()
 	defer db.mu.Unlock()
+	return c.schemaWriteLocked(ctx, change)
+}
+
+func (c *Collection) schemaWriteLocked(ctx context.Context, change schemaChange) error {
+	db := c.db
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -328,6 +334,75 @@ func (c *Collection) schemaWrite(ctx context.Context, change schemaChange) error
 	db.finishWrite(n, db.live+int64(n))
 	db.autoCompact(ctx)
 	return nil
+}
+
+// AutoSchema creates a collection from a struct or adds its missing fields.
+// Existing fields are not removed or changed.
+func (c *Collection) AutoSchema(ctx context.Context, model any) error {
+	if c.tx != nil {
+		return errors.New("docdb: schema management in transaction")
+	}
+	if err := checkContext(ctx); err != nil {
+		return err
+	}
+	t := reflect.TypeOf(model)
+	if t != nil && t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	if t == nil || t.Kind() != reflect.Struct {
+		return errors.New("docdb: AutoSchema requires a struct or pointer to struct")
+	}
+	info := metadata(t)
+	if info.err != nil {
+		return info.err
+	}
+	fields := make([]Field, 0, len(info.fields))
+	for _, f := range info.fields {
+		var kind FieldType
+		for name, typ := range scalarTypes {
+			if typ == f.typ {
+				kind = name
+				break
+			}
+		}
+		field := Field{Name: f.name, Type: kind, Nullable: f.pointer || kind == TypeBytes}
+		if field.Name == Id {
+			if kind != TypeString {
+				return errors.New("docdb: _id must be a string")
+			}
+			field.Required, field.Nullable = true, false
+		}
+		fields = append(fields, field)
+	}
+	db := c.db
+	db.mu.Lock()
+	defer db.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := db.check(); err != nil {
+		return err
+	}
+	s := db.data[c.name]
+	if s == nil {
+		return c.schemaWriteLocked(ctx, schemaChange{Name: c.name, Create: &Schema{Fields: fields}})
+	}
+	change := schemaChange{Name: c.name}
+	for _, f := range fields {
+		pos := s.layout.positions[f.Name]
+		if pos == 0 {
+			change.Fields = append(change.Fields, fieldChange(f))
+			continue
+		}
+		existing := s.layout.fields[pos-1]
+		if existing.Type != f.Type || f.Nullable && !existing.Nullable {
+			return fmt.Errorf("docdb: incompatible existing field %q", f.Name)
+		}
+	}
+	if len(change.Fields) == 0 {
+		return nil
+	}
+	return c.schemaWriteLocked(ctx, change)
 }
 func (c *Collection) Create(ctx context.Context, s Schema) error {
 	return c.schemaWrite(ctx, schemaChange{Name: c.name, Create: &s})

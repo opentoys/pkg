@@ -44,12 +44,12 @@ func TestAggregateNullSortMatchesFind(t *testing.T) {
 	for _, direction := range []int{1, -1} {
 		sort := Map{"n": direction}
 		want := find(t, c, Map{OpSort: sort})
-		got, err := c.Aggregate(ctx, []Map{{OpSort: sort}})
+		got, err := aggregateForTest(c, ctx, []Map{{OpSort: sort}})
 		must(t, err)
 		if !reflect.DeepEqual(got, want) {
 			t.Fatalf("direction %d: got %v want %v", direction, got, want)
 		}
-		got, err = c.Aggregate(ctx, []Map{{OpSort: sort}, {OpLimit: 2}})
+		got, err = aggregateForTest(c, ctx, []Map{{OpSort: sort}, {OpLimit: 2}})
 		must(t, err)
 		if !reflect.DeepEqual(got, want[:2]) {
 			t.Fatal("wrong page", got)
@@ -57,7 +57,7 @@ func TestAggregateNullSortMatchesFind(t *testing.T) {
 	}
 	// Also exercise sorting after the source group optimization.
 	pipeline := []Map{{OpGroup: Map{Id: "$n", "n": Map{OpMin: "$n"}}}, {OpSort: Map{"n": 1}}}
-	groups, err := c.Aggregate(ctx, pipeline)
+	groups, err := aggregateForTest(c, ctx, pipeline)
 	must(t, err)
 	if len(groups) != 3 || groups[0]["n"] != nil || groups[1]["n"] != 1 || groups[2]["n"] != 2 {
 		t.Fatal(groups)
@@ -99,7 +99,7 @@ func TestAverageAccumulatesExactly(t *testing.T) {
 			want, _ := sum.Quo(sum, big.NewRat(int64(len(tc.values)), 1)).Float64()
 			group := Map{OpGroup: Map{Id: nil, "avg": Map{OpAvg: "$n"}}}
 			for _, pipeline := range [][]Map{{group}, {{OpSkip: 0}, group}} {
-				rows, err := c.Aggregate(ctx, pipeline)
+				rows, err := aggregateForTest(c, ctx, pipeline)
 				must(t, err)
 				if len(rows) != 1 || rows[0]["avg"] != want {
 					t.Fatalf("got %v want %.17g", rows, want)
@@ -107,7 +107,7 @@ func TestAverageAccumulatesExactly(t *testing.T) {
 			}
 			tx, err := db.Begin(ctx)
 			must(t, err)
-			rows, err := tx.Collection("items").Aggregate(ctx, []Map{group})
+			rows, err := aggregateForTest(tx.Collection("items"), ctx, []Map{group})
 			must(t, err)
 			must(t, tx.Rollback())
 			if rows[0]["avg"] != want {
@@ -117,7 +117,7 @@ func TestAverageAccumulatesExactly(t *testing.T) {
 	}
 	c := createTest(t, openTest(t), Field{Name: "n", Type: TypeInt64, Nullable: true})
 	must(t, c.Insert(ctx, Map{}, Map{"n": nil}))
-	rows, err := c.Aggregate(ctx, []Map{{OpGroup: Map{Id: nil, "avg": Map{OpAvg: "$n"}}}})
+	rows, err := aggregateForTest(c, ctx, []Map{{OpGroup: Map{Id: nil, "avg": Map{OpAvg: "$n"}}}})
 	must(t, err)
 	if rows[0]["avg"] != nil {
 		t.Fatal(rows)

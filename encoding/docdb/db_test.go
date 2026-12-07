@@ -47,6 +47,11 @@ func find(t *testing.T, c *Collection, q Map) []Map {
 	}
 	return rows
 }
+func aggregateForTest(c *Collection, ctx context.Context, pipeline []Map) ([]Map, error) {
+	var rows []Map
+	err := c.Aggregate(pipeline).Find(ctx, &rows)
+	return rows, err
+}
 func TestExplicitCollection(t *testing.T) {
 	db := openTest(t)
 	c := db.Collection("items")
@@ -57,7 +62,7 @@ func TestExplicitCollection(t *testing.T) {
 	reject(t, err)
 	_, err = c.Delete(ctx, nil)
 	reject(t, err)
-	_, err = c.Aggregate(ctx, nil)
+	_, err = aggregateForTest(c, ctx, nil)
 	reject(t, err)
 	must(t, c.Create(ctx, Schema{}))
 	reject(t, c.Create(ctx, Schema{}))
@@ -408,7 +413,7 @@ func TestTransactions(t *testing.T) {
 func TestAggregation(t *testing.T) {
 	c := createTest(t, openTest(t), Field{Name: "n", Type: TypeInt64}, Field{Name: "u", Type: TypeUint64}, Field{Name: "f", Type: TypeFloat32}, Field{Name: "g", Type: TypeString})
 	must(t, c.Insert(ctx, Map{"n": int64(1 << 53), "u": uint64(2), "f": float32(1.5), "g": "a"}, Map{"n": int64(1), "u": uint64(3), "f": float32(2.5), "g": "a"}))
-	rows, err := c.Aggregate(ctx, []Map{{OpMatch: Map{"g": "a"}}, {OpGroup: Map{Id: "$g", "sum": Map{OpSum: "$n"}, "usum": Map{OpSum: "$u"}, "avg": Map{OpAvg: "$f"}, "min": Map{OpMin: "$n"}, "max": Map{OpMax: "$f"}, "count": Map{OpCount: Map{}}}}})
+	rows, err := aggregateForTest(c, ctx, []Map{{OpMatch: Map{"g": "a"}}, {OpGroup: Map{Id: "$g", "sum": Map{OpSum: "$n"}, "usum": Map{OpSum: "$u"}, "avg": Map{OpAvg: "$f"}, "min": Map{OpMin: "$n"}, "max": Map{OpMax: "$f"}, "count": Map{OpCount: Map{}}}}})
 	must(t, err)
 	got := rows[0]
 	if got["sum"] != int64(1<<53+1) || got["usum"] != uint64(5) || got["avg"] != float64(2) || got["min"] != int64(1) || got["max"] != float32(2.5) || got["count"] != int64(2) {
@@ -416,13 +421,13 @@ func TestAggregation(t *testing.T) {
 	}
 	_, err = c.Update(ctx, nil, Map{"u": uint64(math.MaxUint64)})
 	must(t, err)
-	_, err = c.Aggregate(ctx, []Map{{OpGroup: Map{Id: nil, "sum": Map{OpSum: "$u"}}}})
+	_, err = aggregateForTest(c, ctx, []Map{{OpGroup: Map{Id: nil, "sum": Map{OpSum: "$u"}}}})
 	reject(t, err)
 	_, err = c.Update(ctx, nil, Map{"n": int64(math.MaxInt64)})
 	must(t, err)
-	_, err = c.Aggregate(ctx, []Map{{OpGroup: Map{Id: nil, "sum": Map{OpSum: "$n"}}}})
+	_, err = aggregateForTest(c, ctx, []Map{{OpGroup: Map{Id: nil, "sum": Map{OpSum: "$n"}}}})
 	reject(t, err)
-	rows, err = c.Aggregate(ctx, []Map{{OpSort: Map{"g": 1}}, {OpLimit: 1}, {OpSkip: 0}, {OpGroup: Map{Id: nil, "count": Map{OpCount: Map{}}}}})
+	rows, err = aggregateForTest(c, ctx, []Map{{OpSort: Map{"g": 1}}, {OpLimit: 1}, {OpSkip: 0}, {OpGroup: Map{Id: nil, "count": Map{OpCount: Map{}}}}})
 	must(t, err)
 	if rows[0]["count"] != int64(1) {
 		t.Fatal(rows)
@@ -503,7 +508,7 @@ func TestTransactionBatchIsolationAndUniqueSwap(t *testing.T) {
 		must(t, err)
 		_, err = tc.Update(ctx, Map{Id: "b"}, Map{"n": 1})
 		must(t, err)
-		stats, err := tc.Aggregate(ctx, []Map{{OpGroup: Map{Id: nil, "sum": Map{OpSum: "$n"}}}})
+		stats, err := aggregateForTest(tc, ctx, []Map{{OpGroup: Map{Id: nil, "sum": Map{OpSum: "$n"}}}})
 		must(t, err)
 		if stats[0]["sum"] != int64(3) {
 			t.Fatal(stats)

@@ -1,12 +1,12 @@
 # docdb
 
-单文件、显式 Schema 的内存文档数据库。提交记录和事务暂存保存二进制行，
+单文件、Schema 定义的内存文档数据库。提交记录和事务暂存保存二进制行，
 日志负责持久化；查询、排序、索引和源数据聚合按 Schema 直接读取字段槽位。
 只使用 Go 标准库，需要 Go 1.22 或更高版本。
 
 ## 创建与查询
 
-`Collection(name)` 只获取句柄。新集合必须先 `Create`；未创建集合上的数据操作返回错误。
+`Collection(name)` 只获取句柄。新集合必须先调用 `Create` 或 `AutoSchema`；未创建集合上的数据操作返回错误。
 已有数据库重开后直接使用集合句柄，无需再次创建。
 
 Open 对数据库文件申请系统级独占访问，同一文件多次打开会返回错误，Close 或进程退出释放独占。
@@ -92,7 +92,21 @@ type Index struct {
 
 集合持久化定义仅包含 `Name`、`Fields`、`Indexes`。Name 来自句柄。
 当前字段和索引定义不保存 Op；变更日志保存请求的 Op。
-没有 Schema 版本、类型推断或自动迁移。
+没有 Schema 版本。可以显式管理 Schema，也可以通过结构体增量推断字段：
+
+```go
+type User struct {
+    ID   string  `docdb:"_id"`
+    Name string  `docdb:"name"`
+    Note *string `docdb:"note"`
+}
+err = users.AutoSchema(ctx, User{})
+```
+
+`AutoSchema` 接受结构体值或结构体指针（包括类型化 nil 指针），使用与文档读写相同的导出字段、类型和 `docdb` 标签规则。
+集合不存在时创建；存在时只添加缺失字段，已有字段和索引不删除、不自动修改；已有字段类型不一致，或结构体字段可为 null 而已有字段不允许 null 时返回错误，整个变更不生效。
+普通字段默认可缺失、不可 null；指针和 `[]byte` 字段允许 null；`_id` 始终为必填、不可 null 的 string。未声明 `_id` 时自动补充。
+重复调用且无变更不会写日志；此方法不创建用户索引，也不支持事务句柄。
 
 字段和集合名称必须是有效 UTF-8，不能为空或以 `$` 开头，字段名大小写精确匹配。
 重复字段、非法类型、重复创建集合都会失败。
@@ -210,6 +224,21 @@ err = users.Filter(docdb.Map{
 }).Find(ctx, &rows)
 ```
 
+`One` 和 `Pluck` 可获取单条记录或单个字段：
+
+```go
+var user User
+err = users.Filter(docdb.Map{"age": docdb.Map{docdb.OpGte: 18}}).One(ctx, &user)
+if errors.Is(err, docdb.ErrNotFound) { /* 没有匹配记录 */ }
+
+var names []string
+err = users.Filter(docdb.Map{docdb.OpSort: docdb.Map{"name": 1}}).Pluck(ctx, "name", &names)
+```
+
+`One` 接受结构体或 `docdb.Map` 的非 nil 指针，强制 Limit=1，并保留其他查询选项；无匹配时返回 `ErrNotFound`，不修改目标。
+`Pluck` 接受支持类型（或指针、`any`）的切片指针，强制只投影指定字段，保留过滤、排序、Skip 和 Limit；字段缺失或 null 对应零值，指针对应 nil。无匹配时返回非 nil 空切片，字段不存在或类型不兼容返回错误，失败不修改目标。
+两个方法都不会修改原 Query；排序和分页规则与 Find 相同。
+
 有 true 的投影只包含显式 true 字段；全 false 投影仅排除所列字段。
 多字段排序按字段名字典序决定优先级，同值按 `_id` 升序；可用 true/false 或 1/-1 指定方向。
 Find 和 Aggregate 排序都将缺失/null 排在升序开头、降序末尾。
@@ -288,7 +317,8 @@ Schema 的 Create、Alter、Index 不支持事务句柄。
 纯 count 分组保留直接读取集合长度的优化。
 
 ```go
-rows, err := users.Aggregate(ctx, []docdb.Map{
+var rows []docdb.Map
+err = users.Aggregate([]docdb.Map{
     {docdb.OpMatch: docdb.Map{"age": docdb.Map{docdb.OpGte: 18}}},
     {docdb.OpGroup: docdb.Map{
         "_id": nil,
@@ -296,8 +326,11 @@ rows, err := users.Aggregate(ctx, []docdb.Map{
         "ages": docdb.Map{docdb.OpSum: "$age"},
         "average": docdb.Map{docdb.OpAvg: "$age"},
     }},
-})
+}).Find(ctx, &rows)
 ```
+
+`Aggregate(pipeline)` 复制管道并返回可复用的查询句柄；`Find(ctx, &rows)` 接受 `[]Map`、`[]struct` 或 `[]*struct` 指针。结构体使用 `docdb` 字段标签映射聚合结果，缺失或 null 输出零值，转换失败时不修改目标。
+`One(ctx, &row)` 接受结构体或 `Map` 指针，在管道末尾限制一条；无结果时返回 `ErrNotFound`。聚合结果不支持 `Pluck`。
 
 分组 `_id` 接受 nil 或 `$field`；累加器支持字段引用或数值常量。
 Count 返回 int64；Sum 按源类型使用 int64、uint64 或 float64，并检查溢出。

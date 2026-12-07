@@ -202,15 +202,30 @@ func groupDocuments(visit func(func(any) error) error, spec Map) ([]Map, error) 
 	return out, nil
 }
 func nilNumeric(op string) error { return fmt.Errorf("docdb: %s requires numeric values", op) }
-func (c *Collection) Aggregate(ctx context.Context, pipeline []Map) ([]Map, error) {
+
+// Aggregate builds a reusable aggregation query.
+func (c *Collection) Aggregate(pipeline []Map) *AggregateQuery {
 	raw, err := normalize(pipeline)
-	if err != nil {
-		return nil, err
+	q := &AggregateQuery{collection: c, err: err}
+	if err == nil {
+		q.stages = raw.([]any)
 	}
-	stages := raw.([]any)
+	return q
+}
+
+type AggregateQuery struct {
+	collection *Collection
+	stages     []any
+	err        error
+}
+
+func (c *Collection) aggregate(ctx context.Context, stages []any) ([]Map, error) {
+	var err error
+	var operators map[string]Operator
 	// Source matching and grouping read slots directly, without materializing documents.
 	var docs []Map
 	err = c.read(ctx, func(s *collectionState) error {
+		operators = c.operatorSnapshot()
 		rows := c.rows(s)
 		if len(stages) > 0 {
 			if stage, ok := stages[0].(Map); ok && len(stage) == 1 {
@@ -227,11 +242,11 @@ func (c *Collection) Aggregate(ctx context.Context, pipeline []Map) ([]Map, erro
 			}
 		}
 
-		ids, err := filtered(ctx, s, rows, nil, findOptions{}, c.operatorSnapshot(), c.tx == nil)
+		ids, err := filtered(ctx, s, rows, nil, findOptions{}, operators, c.tx == nil)
 		if err != nil {
 			return err
 		}
-		matcher := matcher{operators: c.operatorSnapshot()}
+		matcher := matcher{operators: operators}
 		for len(stages) > 0 {
 			stage, ok := stages[0].(Map)
 			if !ok || len(stage) != 1 {
@@ -323,7 +338,7 @@ func (c *Collection) Aggregate(ctx context.Context, pipeline []Map) ([]Map, erro
 				if !ok {
 					return nil, errors.New("docdb: match requires object")
 				}
-				m := matcher{operators: c.operatorSnapshot()}
+				m := matcher{operators: operators}
 				if _, err := m.match(nil, q); err != nil {
 					return nil, err
 				}
@@ -395,4 +410,98 @@ func (c *Collection) Aggregate(ctx context.Context, pipeline []Map) ([]Map, erro
 		}
 	}
 	return docs, nil
+}
+
+// Find writes aggregation results to a slice of maps or structs.
+func (q *AggregateQuery) Find(ctx context.Context, dest any) error {
+	return q.find(ctx, dest, false)
+}
+
+// One writes the first aggregation result, or returns ErrNotFound.
+func (q *AggregateQuery) One(ctx context.Context, dest any) error {
+	if q.err != nil {
+		return q.err
+	}
+	target := reflect.ValueOf(dest)
+	if !target.IsValid() || target.Kind() != reflect.Pointer || target.IsNil() || (target.Elem().Kind() != reflect.Struct && target.Elem().Type() != reflect.TypeOf(Map{})) {
+		return errors.New("docdb: One requires a non-nil pointer to a struct or Map")
+	}
+	result := reflect.New(reflect.SliceOf(target.Elem().Type()))
+	if err := q.find(ctx, result.Interface(), true); err != nil {
+		return err
+	}
+	if result.Elem().Len() == 0 {
+		return ErrNotFound
+	}
+	target.Elem().Set(result.Elem().Index(0))
+	return nil
+}
+
+func (q *AggregateQuery) find(ctx context.Context, dest any, one bool) error {
+	if q.err != nil {
+		return q.err
+	}
+	target := reflect.ValueOf(dest)
+	if !target.IsValid() || target.Kind() != reflect.Pointer || target.IsNil() || target.Elem().Kind() != reflect.Slice {
+		return errors.New("docdb: Find requires non-nil pointer to slice")
+	}
+	elem := target.Elem().Type().Elem()
+	typ := elem
+	pointer := typ.Kind() == reflect.Pointer
+	if pointer {
+		typ = typ.Elem()
+	}
+	isMap := elem == reflect.TypeOf(Map{})
+	if !isMap && typ.Kind() != reflect.Struct {
+		return errors.New("docdb: Find requires []struct, []*struct or []Map")
+	}
+	var info *structInfo
+	if !isMap {
+		info = metadata(typ)
+		if info.err != nil {
+			return info.err
+		}
+	}
+	stages := append([]any(nil), q.stages...)
+	if one {
+		stages = append(stages, Map{OpLimit: 1})
+	}
+	docs, err := q.collection.aggregate(ctx, stages)
+	if err != nil {
+		return err
+	}
+	result := reflect.MakeSlice(target.Elem().Type(), 0, len(docs))
+	for _, doc := range docs {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if isMap {
+			result = reflect.Append(result, reflect.ValueOf(doc))
+			continue
+		}
+		out := reflect.New(typ).Elem()
+		for _, field := range info.fields {
+			v, has := doc[field.name]
+			if !has || v == nil {
+				continue
+			}
+			v, err = exact(v, field.typ)
+			if err != nil {
+				return fmt.Errorf("docdb: decode field %q: %w", field.name, err)
+			}
+			dst := out.Field(field.index)
+			if field.pointer {
+				dst.Set(reflect.New(field.typ))
+				dst = dst.Elem()
+			}
+			dst.Set(reflect.ValueOf(v))
+		}
+		if pointer {
+			result = reflect.Append(result, out.Addr())
+		} else {
+			result = reflect.Append(result, out)
+		}
+	}
+	target.Elem().Set(result)
+	return nil
 }

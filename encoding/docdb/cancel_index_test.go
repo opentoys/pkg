@@ -30,7 +30,7 @@ func TestScanCancellation(t *testing.T) {
 			case "delete":
 				_, err = c.Delete(scan, filter)
 			case "aggregate":
-				_, err = c.Aggregate(scan, []Map{{OpMatch: filter}})
+				_, err = aggregateForTest(c, scan, []Map{{OpMatch: filter}})
 			}
 			if !errors.Is(err, context.Canceled) || calls != 1 {
 				t.Fatalf("err=%v calls=%d", err, calls)
