@@ -55,7 +55,7 @@ func TestStorageBenchmark(t *testing.T) {
 					}
 					docs[r] = d
 				}
-				if err := cols[k].Insert(ctx, docs...); err != nil {
+				if err := cols[k].Insert(ctx, docs); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -93,7 +93,7 @@ func TestStorageBenchmark(t *testing.T) {
 				return err
 			}},
 			{"aggregate", func() error {
-				_, err := aggregateForTest(cols[0], ctx, []Map{{OpGroup: Map{Id: nil, "n": Map{OpCount: Map{}}}}})
+				_, err := queryForTest(cols[0], ctx, Map{OpSelect: []SelectField{{Field: "*", Alias: "n", Op: OpCount}}})
 				return err
 			}},
 		}
@@ -101,7 +101,7 @@ func TestStorageBenchmark(t *testing.T) {
 			name string
 			run  func() error
 		}{"group", func() error {
-			_, err := aggregateForTest(cols[0], ctx, []Map{{OpGroup: Map{Id: "$f01", "n": Map{OpCount: Map{}}}}})
+			_, err := queryForTest(cols[0], ctx, Map{OpGroup: []string{"f01"}, OpSelect: []SelectField{{Field: "*", Alias: "n", Op: OpCount}}})
 			return err
 		}})
 

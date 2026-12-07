@@ -16,7 +16,7 @@ func (db *DB) RegisterOperator(name string, fn Operator) error {
 		return errors.New("docdb: invalid custom operator")
 	}
 	switch name {
-	case OpEq, OpNe, OpGt, OpGte, OpLt, OpLte, OpIn, OpNin, OpType, OpExists, OpRegex, OpInc, OpDcr, OpUnset, OpSet, OpAnd, OpOr, OpNot, OpNor, OpSelect, OpSort, OpSkip, OpLimit, OpMatch, OpGroup, OpMax, OpMin, OpAvg, OpSum, "$count":
+	case OpEq, OpNe, OpGt, OpGte, OpLt, OpLte, OpIn, OpNin, OpType, OpExists, OpRegex, OpInc, OpDcr, OpUnset, OpSet, OpAnd, OpOr, OpNot, OpNor, OpSelect, OpSort, OpSkip, OpLimit, OpGroup, OpMax, OpMin, OpAvg, OpSum, "$count":
 		return fmt.Errorf("docdb: reserved operator %s", name)
 	}
 	db.mu.Lock()

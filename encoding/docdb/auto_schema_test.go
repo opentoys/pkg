@@ -97,3 +97,33 @@ func TestAutoSchemaConcurrent(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestAutoSchemaInsertWithZeroID(t *testing.T) {
+	type customer struct {
+		ID   string `docdb:"_id"`
+		Name string `docdb:"name"`
+	}
+	type pointerCustomer struct {
+		ID   *string `docdb:"_id"`
+		Name string  `docdb:"name"`
+	}
+	db := openTest(t)
+	c := db.Collection("customers")
+	must(t, c.AutoSchema(ctx, customer{}))
+	input := customer{Name: "name 2"}
+	must(t, c.Insert(ctx, []any{&input, pointerCustomer{Name: "other"}}))
+	var got customer
+	must(t, c.Filter(Map{"name": "name 2"}).One(ctx, &got))
+	if len(got.ID) != 32 || input.ID != "" {
+		t.Fatalf("got %#v, input %#v", got, input)
+	}
+	reject(t, c.Insert(ctx, Map{Id: "", "name": "invalid"}))
+	must(t, db.Close())
+	reopened, err := Open(db.path)
+	must(t, err)
+	defer reopened.Close()
+	must(t, reopened.Collection("customers").Filter(Map{"name": "name 2"}).One(ctx, &got))
+	if len(got.ID) != 32 {
+		t.Fatal(got)
+	}
+}

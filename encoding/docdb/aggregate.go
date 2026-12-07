@@ -7,150 +7,171 @@ import (
 	"math/big"
 	"reflect"
 	"sort"
+	"strconv"
 	"strings"
 )
 
-// countOnly retains the constant-time source count path.
-func countOnly(spec Map) (string, bool) {
-	if len(spec) != 2 {
-		return "", false
-	}
-	id, has := spec[Id]
-	if !has || id != nil {
-		return "", false
-	}
-	for name, value := range spec {
-		if name == Id {
-			continue
-		}
-		if !validName(name) {
-			return "", false
-		}
-		ops, ok := value.(Map)
-		if !ok || len(ops) != 1 {
-			return "", false
-		}
-		arg, ok := ops[OpCount].(Map)
-		if ok && len(arg) == 0 {
-			return name, true
-		}
-	}
-	return "", false
-}
-
-type accumulator struct {
-	op         string
-	expression any
-}
 type groupState struct {
 	doc      Map
 	counts   map[string]int64
 	averages map[string]*big.Rat
 }
 
-func groupDocuments(visit func(func(any) error) error, spec Map) ([]Map, error) {
-	id, has := spec[Id]
-	if !has {
-		return nil, errors.New("docdb: group requires _id")
+func outputName(f SelectField) string {
+	if f.Alias != "" {
+		return f.Alias
 	}
-	reference := func(v any) bool { s, ok := v.(string); return ok && strings.HasPrefix(s, Op) && len(s) > 1 }
-	if id != nil && !reference(id) {
-		return nil, errors.New("docdb: group _id must be null or field reference")
+	return f.Field
+}
+
+func validateOptions(c *collectionState, opts findOptions) (bool, error) {
+	grouped := opts.HasGroup
+	groups := map[string]bool{}
+	for _, field := range opts.Group {
+		if c.layout.positions[field] == 0 {
+			return false, fmt.Errorf("docdb: unknown field %q", field)
+		}
+		if groups[field] {
+			return false, fmt.Errorf("docdb: duplicate group field %q", field)
+		}
+		groups[field] = true
 	}
-	acc := map[string]accumulator{}
-	for name, v := range spec {
-		if name == Id {
-			continue
+	names := map[string]bool{}
+	for _, f := range opts.Projection {
+		if f.Op != "" {
+			grouped = true
 		}
-		if !validName(name) {
-			return nil, errors.New("docdb: invalid accumulator name")
-		}
-		ops, ok := v.(Map)
-		if !ok || len(ops) != 1 {
-			return nil, errors.New("docdb: invalid accumulator")
-		}
-		for op, arg := range ops {
-			switch op {
-			case OpCount:
-				m, ok := arg.(Map)
-				if !ok || len(m) != 0 {
-					return nil, errors.New("docdb: count requires empty object")
-				}
-			case OpSum, OpAvg, OpMin, OpMax:
-				if !reference(arg) {
-					if _, ok := number(arg); !ok {
-						return nil, errors.New("docdb: accumulator requires number or field reference")
-					}
-				}
-			default:
-				return nil, fmt.Errorf("docdb: unsupported accumulator %s", op)
+		if f.Field != "*" || f.Op != OpCount {
+			if c.layout.positions[f.Field] == 0 {
+				return false, fmt.Errorf("docdb: unknown field %q", f.Field)
 			}
-			acc[name] = accumulator{op, arg}
+		}
+		switch f.Op {
+		case "", OpCount, OpSum, OpAvg, OpMin, OpMax:
+		default:
+			return false, fmt.Errorf("docdb: unsupported aggregate %q", f.Op)
+		}
+		name := outputName(f)
+		if !validName(name) || names[name] {
+			return false, fmt.Errorf("docdb: invalid or duplicate output field %q", name)
+		}
+		names[name] = true
+	}
+	if grouped {
+		if !opts.HasSelect {
+			return false, errors.New("docdb: grouped query requires selection")
+		}
+		for _, f := range opts.Projection {
+			if f.Op == "" && !groups[f.Field] {
+				return false, fmt.Errorf("docdb: field %q must be grouped", f.Field)
+			}
 		}
 	}
+	for _, f := range opts.Sort {
+		if opts.HasSelect {
+			if !names[f.Field] {
+				return false, fmt.Errorf("docdb: unknown output field %q", f.Field)
+			}
+		} else if c.layout.positions[f.Field] == 0 {
+			return false, fmt.Errorf("docdb: unknown field %q", f.Field)
+		}
+	}
+	return grouped, nil
+}
+
+func groupedDocuments(ctx context.Context, c *collectionState, rows rowSet, ids []string, opts findOptions) ([]Map, error) {
 	groups := map[string]*groupState{}
-	err := visit(func(d any) error {
-		var keyValue any
-		if id != nil {
-			v, _, err := lookup(d, id.(string)[1:])
+	keys := []string{}
+	newGroup := func(key string) *groupState {
+		g := &groupState{doc: Map{}, counts: map[string]int64{}, averages: map[string]*big.Rat{}}
+		groups[key] = g
+		keys = append(keys, key)
+		return g
+	}
+	if !opts.HasGroup {
+		newGroup("")
+	}
+	for _, id := range ids {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		row := rowView{c.layout, rows.get(id)}
+		var key strings.Builder
+		for _, field := range opts.Group {
+			v, _, err := lookup(row, field)
 			if err != nil {
-				return err
+				return nil, err
 			}
-			keyValue = v
+			part := indexKey(v)
+			key.WriteString(strconv.Itoa(len(part)))
+			key.WriteByte(':')
+			key.WriteString(part)
 		}
-		key := fmt.Sprintf("%T:%s", keyValue, indexKey(keyValue))
-		g := groups[key]
+		k := key.String()
+		g := groups[k]
 		if g == nil {
-			g = &groupState{doc: Map{Id: keyValue}, counts: map[string]int64{}}
-			groups[key] = g
+			g = newGroup(k)
 		}
-		for name, a := range acc {
-			if a.op == OpCount {
-				v, err := numericAdd(g.counts[name], int64(1), false)
+		for _, f := range opts.Projection {
+			name := outputName(f)
+			var v any
+			var has bool
+			if f.Field == "*" {
+				has = true
+			} else {
+				var err error
+				v, has, err = lookup(row, f.Field)
 				if err != nil {
-					return err
+					return nil, err
 				}
-				g.counts[name] = v.(int64)
-				g.doc[name] = v
+			}
+			if f.Op == "" {
+				if has {
+					g.doc[name] = v
+				} else {
+					g.doc[name] = nil
+				}
 				continue
 			}
-			v := a.expression
-			if reference(v) {
-				var err error
-				v, _, err = lookup(d, v.(string)[1:])
-				if err != nil {
-					return err
+			if f.Op == OpCount {
+				if f.Field == "*" || has && v != nil {
+					n, err := numericAdd(g.counts[name], int64(1), false)
+					if err != nil {
+						return nil, err
+					}
+					g.counts[name] = n.(int64)
 				}
+				continue
 			}
-			if v == nil {
+			if !has || v == nil {
 				continue
 			}
 			r, ok := number(v)
 			if !ok {
-				return nilNumeric(a.op)
+				return nil, fmt.Errorf("docdb: %s requires numeric values", f.Op)
 			}
 			old, exists := g.doc[name]
-			switch a.op {
+			switch f.Op {
 			case OpMin, OpMax:
 				cmp, _ := compare(v, old)
-				if !exists || a.op == OpMin && cmp < 0 || a.op == OpMax && cmp > 0 {
+				if !exists || f.Op == OpMin && cmp < 0 || f.Op == OpMax && cmp > 0 {
 					g.doc[name] = v
 				}
 			case OpAvg:
-				if g.averages == nil {
-					g.averages = map[string]*big.Rat{}
-				}
 				if g.averages[name] == nil {
 					g.averages[name] = new(big.Rat)
 				}
 				g.averages[name].Add(g.averages[name], r)
-				g.counts[name]++
+				n, err := numericAdd(g.counts[name], int64(1), false)
+				if err != nil {
+					return nil, err
+				}
+				g.counts[name] = n.(int64)
 			case OpSum:
 				var n any
 				k := reflect.TypeOf(v).Kind()
 				if k == reflect.Float32 || k == reflect.Float64 {
-					f, _ := r.Float64()
-					n = f
+					n, _ = r.Float64()
 				} else if k >= reflect.Int && k <= reflect.Int64 {
 					n = reflect.ValueOf(v).Int()
 				} else {
@@ -158,163 +179,97 @@ func groupDocuments(visit func(func(any) error) error, spec Map) ([]Map, error) 
 				}
 				if exists {
 					if reflect.TypeOf(old) != reflect.TypeOf(n) {
-						return errors.New("docdb: mixed numeric sum types")
+						return nil, errors.New("docdb: mixed numeric sum types")
 					}
-					sum, err := numericAdd(old, n, false)
+					var err error
+					n, err = numericAdd(old, n, false)
 					if err != nil {
-						return err
+						return nil, err
 					}
-					g.doc[name] = sum
-				} else {
-					g.doc[name] = n
 				}
+				g.doc[name] = n
 			}
 		}
-		return nil
-	})
-	if err != nil {
-		return nil, err
-	}
-	keys := make([]string, 0, len(groups))
-	for k := range groups {
-		keys = append(keys, k)
 	}
 	sort.Strings(keys)
 	out := make([]Map, 0, len(keys))
-	for _, k := range keys {
-		g := groups[k]
-		for name, a := range acc {
-			if a.op == OpAvg && g.counts[name] > 0 {
-				sum := g.averages[name]
-				sum.Quo(sum, big.NewRat(g.counts[name], 1))
-				g.doc[name], _ = sum.Float64()
-			}
-			if _, ok := g.doc[name]; !ok {
-				if a.op == OpCount || a.op == OpSum {
-					g.doc[name] = int64(0)
-				} else {
-					g.doc[name] = nil
-				}
+	for _, key := range keys {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		g := groups[key]
+		for _, f := range opts.Projection {
+			name := outputName(f)
+			if f.Op == OpCount {
+				g.doc[name] = g.counts[name]
+			} else if f.Op == OpAvg && g.counts[name] > 0 {
+				g.doc[name], _ = new(big.Rat).Quo(g.averages[name], big.NewRat(g.counts[name], 1)).Float64()
+			} else if _, ok := g.doc[name]; !ok {
+				g.doc[name] = nil
 			}
 		}
 		out = append(out, g.doc)
 	}
 	return out, nil
 }
-func nilNumeric(op string) error { return fmt.Errorf("docdb: %s requires numeric values", op) }
 
-// Aggregate builds a reusable aggregation query.
-func (c *Collection) Aggregate(pipeline []Map) *AggregateQuery {
-	raw, err := normalize(pipeline)
-	q := &AggregateQuery{collection: c, err: err}
-	if err == nil {
-		q.stages = raw.([]any)
-	}
-	return q
-}
-
-type AggregateQuery struct {
-	collection *Collection
-	stages     []any
-	err        error
-}
-
-func (c *Collection) aggregate(ctx context.Context, stages []any) ([]Map, error) {
-	var err error
-	var operators map[string]Operator
-	// Source matching and grouping read slots directly, without materializing documents.
+func (q *Query) documents(ctx context.Context, filter Map, opts findOptions) ([]Map, error) {
 	var docs []Map
-	err = c.read(ctx, func(s *collectionState) error {
-		operators = c.operatorSnapshot()
-		rows := c.rows(s)
-		if len(stages) > 0 {
-			if stage, ok := stages[0].(Map); ok && len(stage) == 1 {
-				if spec, ok := stage[OpGroup].(Map); ok {
-					if name, ok := countOnly(spec); ok {
-						docs = []Map{}
-						if n := rows.len(); n > 0 {
-							docs = append(docs, Map{Id: nil, name: int64(n)})
-						}
-						stages = stages[1:]
-						return nil
-					}
-				}
-			}
-		}
-
-		ids, err := filtered(ctx, s, rows, nil, findOptions{}, operators, c.tx == nil)
+	err := q.collection.read(ctx, func(c *collectionState) error {
+		grouped, err := validateOptions(c, opts)
 		if err != nil {
 			return err
 		}
-		matcher := matcher{operators: operators}
-		for len(stages) > 0 {
-			stage, ok := stages[0].(Map)
-			if !ok || len(stage) != 1 {
-				return errors.New("docdb: pipeline stage requires one operator")
+		rows := q.collection.rows(c)
+		countOnly := grouped && !opts.HasGroup && len(filter) == 0
+		for _, f := range opts.Projection {
+			if f.Op != OpCount || f.Field != "*" {
+				countOnly = false
 			}
-			arg, match := stage[OpMatch]
-			if !match {
-				break
-			}
-			q, ok := arg.(Map)
-			if !ok {
-				return errors.New("docdb: match requires object")
-			}
-			if _, err := matcher.match(nil, q); err != nil {
-				return err
-			}
-			result := make([]string, 0, len(ids))
-			for _, id := range ids {
-				if err := ctx.Err(); err != nil {
-					return err
-				}
-				yes, err := matcher.match(rowView{s.layout, rows.get(id)}, q)
-				if err != nil {
-					return err
-				}
-				if yes {
-					result = append(result, id)
-				}
-			}
-			if err := ctx.Err(); err != nil {
-				return err
-			}
-			ids = result
-			stages = stages[1:]
 		}
-		if len(stages) > 0 {
-			stage, ok := stages[0].(Map)
-			if !ok || len(stage) != 1 {
-				return errors.New("docdb: invalid stage")
+		if countOnly {
+			doc := Map{}
+			count := int64(rows.len())
+			for _, f := range opts.Projection {
+				doc[outputName(f)] = count
 			}
-			if spec, has := stage[OpGroup]; has {
-				m, ok := spec.(Map)
-				if !ok {
-					return errors.New("docdb: group requires object")
-				}
-				docs, err = groupDocuments(func(fn func(any) error) error {
-					for _, id := range ids {
-						if err := ctx.Err(); err != nil {
-							return err
-						}
-						if err := fn(rowView{s.layout, rows.get(id)}); err != nil {
-							return err
-						}
-					}
-					return nil
-				}, m)
-				stages = stages[1:]
-				return err
-			}
+			docs = []Map{doc}
+			return ctx.Err()
+		}
+		ids, err := filtered(ctx, c, rows, filter, findOptions{}, q.collection.operatorSnapshot(), q.collection.tx == nil)
+		if err != nil {
+			return err
+		}
+		if grouped {
+			docs, err = groupedDocuments(ctx, c, rows, ids, opts)
+			return err
 		}
 		docs = make([]Map, 0, len(ids))
 		for _, id := range ids {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			d, err := s.layout.decode(rows.get(id))
-			if err != nil {
+			row := rows.get(id)
+			if err := c.layout.validate(row); err != nil {
 				return err
+			}
+			if !opts.HasSelect {
+				d, err := c.layout.decode(row)
+				if err != nil {
+					return err
+				}
+				docs = append(docs, d)
+				continue
+			}
+			d := Map{}
+			for _, f := range opts.Projection {
+				v, has, err := lookup(rowView{c.layout, row}, f.Field)
+				if err != nil {
+					return err
+				}
+				if has {
+					d[outputName(f)] = v
+				}
 			}
 			docs = append(docs, d)
 		}
@@ -323,185 +278,35 @@ func (c *Collection) aggregate(ctx context.Context, stages []any) ([]Map, error)
 	if err != nil {
 		return nil, err
 	}
-	for _, v := range stages {
+	var sortErr error
+	sort.SliceStable(docs, func(i, j int) bool {
 		if err := ctx.Err(); err != nil {
-			return nil, err
+			sortErr = err
+			return false
 		}
-		stage, ok := v.(Map)
-		if !ok || len(stage) != 1 {
-			return nil, errors.New("docdb: invalid stage")
-		}
-		for op, arg := range stage {
-			switch op {
-			case OpMatch:
-				q, ok := arg.(Map)
-				if !ok {
-					return nil, errors.New("docdb: match requires object")
+		for _, f := range opts.Sort {
+			n := compareSort(docs[i][f.Field], docs[j][f.Field])
+			if n != 0 {
+				if f.Direction == OpDesc {
+					return n > 0
 				}
-				m := matcher{operators: operators}
-				if _, err := m.match(nil, q); err != nil {
-					return nil, err
-				}
-				out := make([]Map, 0, len(docs))
-				for _, d := range docs {
-					yes, err := m.match(d, q)
-					if err != nil {
-						return nil, err
-					}
-					if yes {
-						out = append(out, d)
-					}
-				}
-				if err := ctx.Err(); err != nil {
-					return nil, err
-				}
-				docs = out
-			case OpGroup:
-				spec, ok := arg.(Map)
-				if !ok {
-					return nil, errors.New("docdb: group requires object")
-				}
-				docs, err = groupDocuments(func(fn func(any) error) error {
-					for _, d := range docs {
-						if err := fn(d); err != nil {
-							return err
-						}
-					}
-					return nil
-				}, spec)
-				if err != nil {
-					return nil, err
-				}
-			case OpSort:
-				spec, ok := arg.(Map)
-				if !ok {
-					return nil, errors.New("docdb: sort requires object")
-				}
-				_, opts, err := findQuery(Map{OpSort: spec})
-				if err != nil {
-					return nil, err
-				}
-				sort.SliceStable(docs, func(i, j int) bool {
-					for _, f := range opts.Sort {
-						n := compareSort(docs[i][f.Field], docs[j][f.Field])
-						if n != 0 {
-							if f.Desc {
-								return n > 0
-							}
-							return n < 0
-						}
-					}
-					return false
-				})
-			case OpSkip, OpLimit:
-				n, err := countArgument(arg)
-				if err != nil || op == OpLimit && n == 0 {
-					return nil, errors.New("docdb: invalid pagination")
-				}
-				n = min(n, len(docs))
-				if op == OpSkip {
-					docs = docs[n:]
-				} else {
-					docs = docs[:n]
-				}
-			default:
-				return nil, fmt.Errorf("docdb: unsupported stage %s", op)
+				return n < 0
 			}
 		}
+		return false
+	})
+	if sortErr != nil {
+		return nil, sortErr
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if opts.Skip >= len(docs) {
+		return []Map{}, nil
+	}
+	docs = docs[opts.Skip:]
+	if opts.Limit > 0 && opts.Limit < len(docs) {
+		docs = docs[:opts.Limit]
 	}
 	return docs, nil
-}
-
-// Find writes aggregation results to a slice of maps or structs.
-func (q *AggregateQuery) Find(ctx context.Context, dest any) error {
-	return q.find(ctx, dest, false)
-}
-
-// One writes the first aggregation result, or returns ErrNotFound.
-func (q *AggregateQuery) One(ctx context.Context, dest any) error {
-	if q.err != nil {
-		return q.err
-	}
-	target := reflect.ValueOf(dest)
-	if !target.IsValid() || target.Kind() != reflect.Pointer || target.IsNil() || (target.Elem().Kind() != reflect.Struct && target.Elem().Type() != reflect.TypeOf(Map{})) {
-		return errors.New("docdb: One requires a non-nil pointer to a struct or Map")
-	}
-	result := reflect.New(reflect.SliceOf(target.Elem().Type()))
-	if err := q.find(ctx, result.Interface(), true); err != nil {
-		return err
-	}
-	if result.Elem().Len() == 0 {
-		return ErrNotFound
-	}
-	target.Elem().Set(result.Elem().Index(0))
-	return nil
-}
-
-func (q *AggregateQuery) find(ctx context.Context, dest any, one bool) error {
-	if q.err != nil {
-		return q.err
-	}
-	target := reflect.ValueOf(dest)
-	if !target.IsValid() || target.Kind() != reflect.Pointer || target.IsNil() || target.Elem().Kind() != reflect.Slice {
-		return errors.New("docdb: Find requires non-nil pointer to slice")
-	}
-	elem := target.Elem().Type().Elem()
-	typ := elem
-	pointer := typ.Kind() == reflect.Pointer
-	if pointer {
-		typ = typ.Elem()
-	}
-	isMap := elem == reflect.TypeOf(Map{})
-	if !isMap && typ.Kind() != reflect.Struct {
-		return errors.New("docdb: Find requires []struct, []*struct or []Map")
-	}
-	var info *structInfo
-	if !isMap {
-		info = metadata(typ)
-		if info.err != nil {
-			return info.err
-		}
-	}
-	stages := append([]any(nil), q.stages...)
-	if one {
-		stages = append(stages, Map{OpLimit: 1})
-	}
-	docs, err := q.collection.aggregate(ctx, stages)
-	if err != nil {
-		return err
-	}
-	result := reflect.MakeSlice(target.Elem().Type(), 0, len(docs))
-	for _, doc := range docs {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		if isMap {
-			result = reflect.Append(result, reflect.ValueOf(doc))
-			continue
-		}
-		out := reflect.New(typ).Elem()
-		for _, field := range info.fields {
-			v, has := doc[field.name]
-			if !has || v == nil {
-				continue
-			}
-			v, err = exact(v, field.typ)
-			if err != nil {
-				return fmt.Errorf("docdb: decode field %q: %w", field.name, err)
-			}
-			dst := out.Field(field.index)
-			if field.pointer {
-				dst.Set(reflect.New(field.typ))
-				dst = dst.Elem()
-			}
-			dst.Set(reflect.ValueOf(v))
-		}
-		if pointer {
-			result = reflect.Append(result, out.Addr())
-		} else {
-			result = reflect.Append(result, out)
-		}
-	}
-	target.Elem().Set(result)
-	return nil
 }

@@ -122,22 +122,29 @@ func (c *collectionState) input(value any) (Map, error) {
 		v := x.Field(f.index)
 		if f.pointer {
 			if v.IsNil() {
-				d[f.name] = nil
+				if f.name != Id {
+					d[f.name] = nil
+				}
 				continue
 			}
 			v = v.Elem()
+		}
+		if f.name == Id && v.Kind() == reflect.String && v.Len() == 0 {
+			continue
 		}
 		d[f.name] = v.Interface()
 	}
 	return d, nil
 }
 
+// Query is a reusable collection query. Chain methods return independent queries.
 type Query struct {
 	collection *Collection
 	filter     Map
 	err        error
 }
 
+// Filter creates a query using a copy of the supplied filter.
 func (c *Collection) Filter(filter Map) *Query {
 	v, err := normalize(filter)
 	q := &Query{collection: c, err: err}
@@ -170,84 +177,53 @@ func (q *Query) Find(ctx context.Context, dest any) error {
 	if err != nil {
 		return err
 	}
-	var result reflect.Value
-	err = q.collection.read(ctx, func(c *collectionState) error {
-		var m *mapping
-		if !isMap {
-			m = c.mapping(t)
-			if m.err != nil {
-				return m.err
-			}
-		}
-		rows := q.collection.rows(c)
-		ids, err := filtered(ctx, c, rows, filter, opts, q.collection.operatorSnapshot(), q.collection.tx == nil)
-		if err != nil {
+	if !isMap && !opts.HasSelect && !opts.HasGroup {
+		if err := q.collection.read(ctx, func(c *collectionState) error { return c.mapping(t).err }); err != nil {
 			return err
 		}
-		result = reflect.MakeSlice(slice.Type(), 0, len(ids))
-		include := false
-		for _, visible := range opts.Projection {
-			include = include || visible
-		}
-		visible := func(name string) bool { v, has := opts.Projection[name]; return !(has && !v) && (!include || has) }
-		for _, id := range ids {
-			if err := ctx.Err(); err != nil {
-				return err
-			}
-			row := rows.get(id)
-			if err := c.layout.validate(row); err != nil {
-				return err
-			}
-			if isMap {
-				d := Map{}
-				for i, f := range c.layout.fields {
-					if !visible(f.Name) {
-						continue
-					}
-					v, has, err := c.layout.value(row, i)
-					if err != nil {
-						return err
-					}
-					if has {
-						d[f.Name] = v
-					}
-				}
-				result = reflect.Append(result, reflect.ValueOf(d))
-				continue
-			}
-			out := reflect.New(t).Elem()
-			for i, f := range m.info.fields {
-				if !visible(f.name) {
-					continue
-				}
-				v, has, err := c.layout.value(row, m.positions[i])
-				if err != nil {
-					return err
-				}
-				if !has || v == nil {
-					continue
-				}
-				v, err = exact(v, f.typ)
-				if err != nil {
-					return fmt.Errorf("docdb: decode field %q: %w", f.name, err)
-				}
-				dst := out.Field(f.index)
-				if f.pointer {
-					dst.Set(reflect.New(f.typ))
-					dst = dst.Elem()
-				}
-				dst.Set(reflect.ValueOf(v))
-			}
-			if pointer {
-				result = reflect.Append(result, out.Addr())
-			} else {
-				result = reflect.Append(result, out)
-			}
-		}
-		return nil
-	})
+	}
+	docs, err := q.documents(ctx, filter, opts)
 	if err != nil {
 		return err
+	}
+	var info *structInfo
+	if !isMap {
+		info = metadata(t)
+		if info.err != nil {
+			return info.err
+		}
+	}
+	result := reflect.MakeSlice(slice.Type(), 0, len(docs))
+	for _, doc := range docs {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if isMap {
+			result = reflect.Append(result, reflect.ValueOf(doc))
+			continue
+		}
+		out := reflect.New(t).Elem()
+		for _, f := range info.fields {
+			v, has := doc[f.name]
+			if !has || v == nil {
+				continue
+			}
+			v, err = exact(v, f.typ)
+			if err != nil {
+				return fmt.Errorf("docdb: decode field %q: %w", f.name, err)
+			}
+			dst := out.Field(f.index)
+			if f.pointer {
+				dst.Set(reflect.New(f.typ))
+				dst = dst.Elem()
+			}
+			dst.Set(reflect.ValueOf(v))
+		}
+		if pointer {
+			result = reflect.Append(result, out.Addr())
+		} else {
+			result = reflect.Append(result, out)
+		}
 	}
 	slice.Set(result)
 	return nil
@@ -303,58 +279,73 @@ func (q *Query) Pluck(ctx context.Context, field string, dest any) error {
 	for k, v := range q.filter {
 		filter[k] = v
 	}
-	filter[OpSelect] = Select{field: true}
-	query, opts, err := findQuery(filter)
+	optsFilter, opts, err := findQuery(filter)
 	if err != nil {
 		return err
 	}
-	var result reflect.Value
-	err = q.collection.read(ctx, func(c *collectionState) error {
-		pos := c.layout.positions[field]
-		if pos == 0 {
-			return fmt.Errorf("docdb: unknown field %q", field)
+	grouped := opts.HasGroup
+	for _, f := range opts.Projection {
+		if f.Op != "" {
+			grouped = true
 		}
-		rows := q.collection.rows(c)
-		ids, err := filtered(ctx, c, rows, query, opts, q.collection.operatorSnapshot(), q.collection.tx == nil)
-		if err != nil {
-			return err
-		}
-		result = reflect.MakeSlice(target.Elem().Type(), 0, len(ids))
-		for _, id := range ids {
-			if err := ctx.Err(); err != nil {
-				return err
+	}
+	if !grouped {
+		original := opts.Projection
+		opts.Projection = []SelectField{{Field: field}}
+		seen := map[string]bool{field: true}
+		for _, sort := range opts.Sort {
+			if seen[sort.Field] {
+				continue
 			}
-			row := rows.get(id)
-			if err := c.layout.validate(row); err != nil {
-				return err
-			}
-			v, has, err := c.layout.value(row, pos-1)
-			if err != nil {
-				return err
-			}
-			out := reflect.New(elem).Elem()
-			if has && v != nil {
-				if typ.Kind() != reflect.Interface {
-					v, err = exact(v, typ)
-					if err != nil {
-						return fmt.Errorf("docdb: decode field %q: %w", field, err)
-					}
-				}
-				if elem.Kind() == reflect.Pointer {
-					out.Set(reflect.New(typ))
-					out = out.Elem()
-					out.Set(reflect.ValueOf(v))
-					out = out.Addr()
-				} else {
-					out.Set(reflect.ValueOf(v))
+			seen[sort.Field] = true
+			f := SelectField{Field: sort.Field}
+			for _, selected := range original {
+				if outputName(selected) == sort.Field {
+					f = selected
+					break
 				}
 			}
-			result = reflect.Append(result, out)
+			opts.Projection = append(opts.Projection, f)
 		}
-		return nil
-	})
+		opts.HasSelect = true
+	}
+	docs, err := q.documents(ctx, optsFilter, opts)
 	if err != nil {
 		return err
+	}
+	if grouped {
+		found := false
+		for _, f := range opts.Projection {
+			if outputName(f) == field {
+				found = true
+			}
+		}
+		if !found {
+			return fmt.Errorf("docdb: unknown output field %q", field)
+		}
+	}
+	result := reflect.MakeSlice(target.Elem().Type(), 0, len(docs))
+	for _, doc := range docs {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		v := doc[field]
+		out := reflect.New(elem).Elem()
+		if v != nil {
+			if typ.Kind() != reflect.Interface {
+				v, err = exact(v, typ)
+				if err != nil {
+					return fmt.Errorf("docdb: decode field %q: %w", field, err)
+				}
+			}
+			if elem.Kind() == reflect.Pointer {
+				out.Set(reflect.New(typ))
+				out.Elem().Set(reflect.ValueOf(v))
+			} else {
+				out.Set(reflect.ValueOf(v))
+			}
+		}
+		result = reflect.Append(result, out)
 	}
 	target.Elem().Set(result)
 	return nil

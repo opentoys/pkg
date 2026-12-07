@@ -1,5 +1,18 @@
 package docdb
 
+// SelectField selects a source field or computes an aggregate under Alias.
+type SelectField struct {
+	Field string
+	Alias string
+	Op    string
+}
+
+// SortField orders an output field using OpAsc or OpDesc.
+type SortField struct {
+	Field     string
+	Direction bool
+}
+
 const (
 	Op = "$"
 	Id = "_id"
@@ -31,11 +44,10 @@ const (
 
 	OpDesc  = false    // order desc
 	OpAsc   = true     // order asc
-	OpSort  = "$sort"  // { field1: true, field2: false }
+	OpSort  = "$sort"  // []SortField
 	OpSkip  = "$skip"  // {$skip:  10}
 	OpLimit = "$limit" // {$limit: 10}
 
-	OpMatch = "$match"
 	OpGroup = "$group"
 
 	OpMax   = "$max"

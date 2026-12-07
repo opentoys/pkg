@@ -90,14 +90,29 @@ func (c *Collection) write(ctx context.Context, fn func(*collectionState, rowSet
 	}
 	return err
 }
-func (c *Collection) Insert(ctx context.Context, values ...any) error {
+
+// Insert adds one document or a slice of documents atomically.
+func (c *Collection) Insert(ctx context.Context, value any) error {
 	return c.write(ctx, func(s *collectionState, rows rowSet) (map[string][]byte, error) {
-		if len(values) == 0 {
+		values := reflect.ValueOf(value)
+		count := 1
+		batch := values.IsValid() && values.Kind() == reflect.Slice
+		if batch {
+			count = values.Len()
+		}
+		if count == 0 {
 			return nil, errors.New("docdb: no documents")
 		}
-		pending := make(map[string][]byte, len(values))
-		for _, value := range values {
-			d, err := s.input(value)
+		pending := make(map[string][]byte, count)
+		for i := 0; i < count; i++ {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			item := value
+			if batch {
+				item = values.Index(i).Interface()
+			}
+			d, err := s.input(item)
 			if err != nil {
 				return nil, err
 			}

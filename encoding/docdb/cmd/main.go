@@ -41,11 +41,11 @@ func run() (err error) {
 		Age  int    `docdb:"age"`
 		Name string `docdb:"name"`
 	}
-	if err = col.Insert(ctx, User{ID: "ada", Age: 28, Name: "Ada"}, docdb.Map{"age": 17, "name": "Bob"}); err != nil {
+	if err = col.Insert(ctx, []any{User{ID: "ada", Age: 28, Name: "Ada"}, docdb.Map{"age": 17, "name": "Bob"}}); err != nil {
 		return err
 	}
 	var users []User
-	if err = col.Filter(docdb.Map{"age": docdb.Map{docdb.OpGte: 18}, docdb.OpSort: docdb.Map{"age": docdb.OpDesc}}).Find(ctx, &users); err != nil {
+	if err = col.Filter(docdb.Map{"age": docdb.Map{docdb.OpGte: 18}, docdb.OpSort: []docdb.SortField{{Field: "age", Direction: docdb.OpDesc}}}).Find(ctx, &users); err != nil {
 		return err
 	}
 	fmt.Println(users)

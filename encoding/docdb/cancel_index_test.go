@@ -30,7 +30,7 @@ func TestScanCancellation(t *testing.T) {
 			case "delete":
 				_, err = c.Delete(scan, filter)
 			case "aggregate":
-				_, err = aggregateForTest(c, scan, []Map{{OpMatch: filter}})
+				_, err = queryForTest(c, scan, filter)
 			}
 			if !errors.Is(err, context.Canceled) || calls != 1 {
 				t.Fatalf("err=%v calls=%d", err, calls)
@@ -44,7 +44,7 @@ func TestScanCancellation(t *testing.T) {
 func TestIndexChangesReuseRowsAndPreserveOtherIndexes(t *testing.T) {
 	db := openTest(t)
 	c := createTest(t, db, Field{Name: "n", Type: TypeInt}, Field{Name: "other", Type: TypeString})
-	must(t, c.Insert(ctx, Map{Id: "a", "n": 1, "other": "x"}, Map{Id: "b", "n": 1, "other": "y"}))
+	must(t, c.Insert(ctx, []any{Map{Id: "a", "n": 1, "other": "x"}, Map{Id: "b", "n": 1, "other": "y"}}))
 	must(t, c.Index(ctx, Index{Field: "other", Type: IndexHashTable}))
 	before := db.data[c.name]
 	row := &before.rows["a"][0]

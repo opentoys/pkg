@@ -45,16 +45,19 @@ type User struct {
     Name *string `docdb:"name"`
 }
 name := "Ada"
-err = users.Insert(ctx,
+err = users.Insert(ctx, []any{
     User{ID: "ada", Age: 28, Name: &name},
     docdb.Map{"age": 17}, // 未提供 _id，自动生成时间前缀 ID
-)
+})
 if err != nil { return err }
+
+// 单条传结构体或 Map；批量直接传切片，例如 []*User，无需 ...。
+// 每次批量插入作为一个原子提交，空切片返回错误。
 
 var adults []User
 err = users.Filter(docdb.Map{
     "age": docdb.Map{docdb.OpGte: 18},
-    docdb.OpSort: docdb.Map{"age": docdb.OpDesc},
+    docdb.OpSort: []docdb.SortField{{Field: "age", Direction: docdb.OpDesc}},
     docdb.OpLimit: 10,
 }).Find(ctx, &adults)
 if err != nil { return err }
@@ -111,7 +114,7 @@ err = users.AutoSchema(ctx, User{})
 字段和集合名称必须是有效 UTF-8，不能为空或以 `$` 开头，字段名大小写精确匹配。
 重复字段、非法类型、重复创建集合都会失败。
 未声明 `_id` 时自动补在首位，类型为必填、不可 null 的 string。
-显式 `_id` 必须具有相同约束，输入中缺省时仍会自动生成；其值必须是非空、有效 UTF-8 字符串。
+显式 `_id` 必须具有相同约束，输入中缺省时仍会自动生成；结构体的空字符串或 nil 指针 `_id` 也会自动生成。Map 中显式提供的 `_id` 必须是非空、有效 UTF-8 字符串。生成的 ID 保存在数据库中，不回写输入结构体。
 `_id` 字段和内置索引都不能修改或删除。
 
 自动 `_id` 为 128 bit：前 64 bit 是大端 Unix 毫秒时间戳，后 64 bit 来自 `crypto/rand`，
@@ -210,7 +213,7 @@ Update、Delete 直接接受过滤 Map，不接受分页或投影选项。
 | 集合条件 | OpIn、OpNin，参数为查询值数组 |
 | 字段 | OpExists、OpType、OpRegex |
 | 逻辑 | OpAnd、OpOr、OpNor，参数为过滤数组；字段上的 OpNot |
-| 查询选项 | OpSelect、OpSort、OpSkip、OpLimit |
+| 查询选项 | OpSelect、OpGroup、OpSort、OpSkip、OpLimit |
 
 ```go
 var rows []docdb.Map
@@ -219,8 +222,8 @@ err = users.Filter(docdb.Map{
         {"age": docdb.Map{docdb.OpGte: 18}},
         {"name": docdb.Map{docdb.OpRegex: "^A"}},
     },
-    docdb.OpSelect: docdb.Select{"name": true, "age": true},
-    docdb.OpSort: docdb.Map{"age": -1},
+    docdb.OpSelect: []docdb.SelectField{{Field: "name"}, {Field: "age"}},
+    docdb.OpSort: []docdb.SortField{{Field: "age", Direction: docdb.OpDesc}},
 }).Find(ctx, &rows)
 ```
 
@@ -232,17 +235,28 @@ err = users.Filter(docdb.Map{"age": docdb.Map{docdb.OpGte: 18}}).One(ctx, &user)
 if errors.Is(err, docdb.ErrNotFound) { /* 没有匹配记录 */ }
 
 var names []string
-err = users.Filter(docdb.Map{docdb.OpSort: docdb.Map{"name": 1}}).Pluck(ctx, "name", &names)
+err = users.Filter(docdb.Map{docdb.OpSort: []docdb.SortField{{Field: "name", Direction: docdb.OpAsc}}}).Pluck(ctx, "name", &names)
 ```
 
 `One` 接受结构体或 `docdb.Map` 的非 nil 指针，强制 Limit=1，并保留其他查询选项；无匹配时返回 `ErrNotFound`，不修改目标。
-`Pluck` 接受支持类型（或指针、`any`）的切片指针，强制只投影指定字段，保留过滤、排序、Skip 和 Limit；字段缺失或 null 对应零值，指针对应 nil。无匹配时返回非 nil 空切片，字段不存在或类型不兼容返回错误，失败不修改目标。
+`Pluck` 接受支持类型（或指针、`any`）的切片指针，普通查询只提取指定字段，分组查询从结果中提取字段；保留过滤、排序、Skip 和 Limit；字段缺失或 null 对应零值，指针对应 nil。无匹配时返回非 nil 空切片，字段不存在或类型不兼容返回错误，失败不修改目标。
 两个方法都不会修改原 Query；排序和分页规则与 Find 相同。
 
-有 true 的投影只包含显式 true 字段；全 false 投影仅排除所列字段。
-多字段排序按字段名字典序决定优先级，同值按 `_id` 升序；可用 true/false 或 1/-1 指定方向。
-Find 和 Aggregate 排序都将缺失/null 排在升序开头、降序末尾。
-Skip、Limit 为非负整数，Find 的 Limit=0 表示不限制。
+也可以使用链式构造器生成查询：
+
+```go
+query := users.Filter(nil).
+    Where(docdb.Map{"age": docdb.Map{docdb.OpGte: 18}}).
+    Select(docdb.SelectField{Field: "name"}, docdb.SelectField{Field: "age"}).
+    Sort("age", docdb.OpDesc).
+    Skip(0).Limit(10)
+var usersPage []docdb.Map
+err = query.Find(ctx, &usersPage)
+```
+
+`Filter` 返回的 `Query` 支持链式调用：多次 `Where` 与原过滤条件用 AND 组合，`Select` 和 `Group` 覆盖之前的选择项和分组字段；多次 `Sort` 按调用顺序增加排序字段。每个链式方法返回新的查询，原查询可继续复用。
+
+多字段排序按照 `[]SortField` 中的顺序执行，方向使用 `OpAsc` 或 `OpDesc`。排序作用于输出字段和别名，缺失/null 排在升序开头、降序末尾。普通查询的同值保持源记录的 `_id` 顺序。Skip、Limit 为非负整数，Limit=0 表示不限制。
 `$type` 只接受表中的类型字符串及 `null`，按实际存储类型匹配。
 查询表达式最多嵌套 100 层，循环条件返回错误。
 
@@ -312,32 +326,28 @@ Schema 的 Create、Alter、Index 不支持事务句柄。
 
 ## 聚合
 
-有序管道支持 OpMatch、OpGroup、OpSort、OpSkip、OpLimit。
-源数据 match/group 直接读行槽位，后续阶段使用聚合结果 Map。
-纯 count 分组保留直接读取集合长度的优化。
+普通查询与聚合都通过 `Filter` 表达，执行顺序为过滤、分组和聚合、投影、排序、Skip、Limit：
 
 ```go
 var rows []docdb.Map
-err = users.Aggregate([]docdb.Map{
-    {docdb.OpMatch: docdb.Map{"age": docdb.Map{docdb.OpGte: 18}}},
-    {docdb.OpGroup: docdb.Map{
-        "_id": nil,
-        "total": docdb.Map{docdb.OpCount: docdb.Map{}},
-        "ages": docdb.Map{docdb.OpSum: "$age"},
-        "average": docdb.Map{docdb.OpAvg: "$age"},
-    }},
+err = users.Filter(docdb.Map{
+    "age": docdb.Map{docdb.OpGte: 18},
+    docdb.OpGroup: []string{"department", "role"},
+    docdb.OpSelect: []docdb.SelectField{
+        {Field: "department"}, {Field: "role"},
+        {Field: "*", Alias: "total", Op: docdb.OpCount},
+        {Field: "age", Alias: "ages", Op: docdb.OpSum},
+        {Field: "age", Alias: "average", Op: docdb.OpAvg},
+    },
+    docdb.OpSort: []docdb.SortField{{Field: "total", Direction: docdb.OpDesc}},
 }).Find(ctx, &rows)
 ```
 
-`Aggregate(pipeline)` 复制管道并返回可复用的查询句柄；`Find(ctx, &rows)` 接受 `[]Map`、`[]struct` 或 `[]*struct` 指针。结构体使用 `docdb` 字段标签映射聚合结果，缺失或 null 输出零值，转换失败时不修改目标。
-`One(ctx, &row)` 接受结构体或 `Map` 指针，在管道末尾限制一条；无结果时返回 `ErrNotFound`。聚合结果不支持 `Pluck`。
+`SelectField` 的普通字段不设置 `Op`；支持 `OpCount`、`OpSum`、`OpAvg`、`OpMin` 和 `OpMax`。未设置 `Alias` 时输出字段名使用 `Field`。输出名不可重复；未知字段、非法操作以及分组中未列入 `OpGroup` 的普通字段会返回错误。只有聚合项而没有 `OpGroup` 时，所有匹配行组成一个全局分组。
 
-分组 `_id` 接受 nil 或 `$field`；累加器支持字段引用或数值常量。
-Count 返回 int64；Sum 按源类型使用 int64、uint64 或 float64，并检查溢出。
-Avg 使用精确有理数累加并求平均，最终只舍入一次为 float64；Min/Max 保留源数值类型。
-缺失和 null 不参与数值累加。
-不同数值类别的聚合结果再次合并求和时返回错误。
-聚合 Limit 必须大于零。
+`OpCount` 的 `Field` 为 `"*"` 时统计所有行，指定字段时只统计非缺失、非 null 的值。空输入的全局计数为 0，其他聚合为 null；带分组的空输入返回空结果。Sum 返回 int64、uint64 或 float64 并检查溢出；Avg 以精确有理数计算，最终转换为 float64；Min/Max 保留源数值类型。非数值参与数值聚合时返回错误。
+
+`Find`、`One` 和 `Pluck` 均支持聚合。`Pluck` 在分组查询中从最终结果提取输出字段或别名，不改变聚合选择项。查询句柄复制输入表达式，可重复使用。
 
 ## 日志、快照与故障
 

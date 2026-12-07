@@ -61,7 +61,7 @@ func TestPersistenceCodecs(t *testing.T) {
 			db, err := Open(path, opts...)
 			must(t, err)
 			c := createTest(t, db, Field{Name: "n", Type: TypeUint64}, Field{Name: "s", Type: TypeString}, Field{Name: "b", Type: TypeBytes, Nullable: true})
-			must(t, c.Insert(ctx, Map{Id: "a", "n": uint64(math.MaxUint64), "s": string(make([]byte, 9000)), "b": []byte{0, 255}}, Map{Id: "b", "b": []byte{}}))
+			must(t, c.Insert(ctx, []any{Map{Id: "a", "n": uint64(math.MaxUint64), "s": string(make([]byte, 9000)), "b": []byte{0, 255}}, Map{Id: "b", "b": []byte{}}}))
 			must(t, c.Alter(ctx, []Field{{Name: "extra", Type: TypeInt8}}))
 			_, err = c.Update(ctx, Map{Id: "a"}, Map{"extra": 3})
 			must(t, err)

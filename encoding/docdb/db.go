@@ -17,7 +17,6 @@ import (
 	"time"
 )
 
-type Select = map[string]bool
 type Map = map[string]any
 type state map[string]*collectionState
 type Option func(*DB)

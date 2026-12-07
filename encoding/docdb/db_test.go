@@ -47,11 +47,12 @@ func find(t *testing.T, c *Collection, q Map) []Map {
 	}
 	return rows
 }
-func aggregateForTest(c *Collection, ctx context.Context, pipeline []Map) ([]Map, error) {
+func queryForTest(c *Collection, ctx context.Context, filter Map) ([]Map, error) {
 	var rows []Map
-	err := c.Aggregate(pipeline).Find(ctx, &rows)
+	err := c.Filter(filter).Find(ctx, &rows)
 	return rows, err
 }
+
 func TestExplicitCollection(t *testing.T) {
 	db := openTest(t)
 	c := db.Collection("items")
@@ -62,7 +63,7 @@ func TestExplicitCollection(t *testing.T) {
 	reject(t, err)
 	_, err = c.Delete(ctx, nil)
 	reject(t, err)
-	_, err = aggregateForTest(c, ctx, nil)
+	_, err = queryForTest(c, ctx, nil)
 	reject(t, err)
 	must(t, c.Create(ctx, Schema{}))
 	reject(t, c.Create(ctx, Schema{}))
@@ -153,8 +154,8 @@ func TestConversionAndOverflow(t *testing.T) {
 }
 func TestNullMissingAndVariableRows(t *testing.T) {
 	c := createTest(t, openTest(t), Field{Name: "b", Type: TypeBytes, Nullable: true}, Field{Name: "s", Type: TypeString, Nullable: true}, Field{Name: "n", Type: TypeInt, Required: true, Nullable: true})
-	must(t, c.Insert(ctx, Map{Id: "missing", "n": nil}, Map{Id: "null", "b": []byte(nil), "s": nil, "n": nil}, Map{Id: "empty", "b": []byte{}, "s": "", "n": 0}))
-	rows := find(t, c, Map{OpSort: Map{Id: 1}})
+	must(t, c.Insert(ctx, []any{Map{Id: "missing", "n": nil}, Map{Id: "null", "b": []byte(nil), "s": nil, "n": nil}, Map{Id: "empty", "b": []byte{}, "s": "", "n": 0}}))
+	rows := find(t, c, Map{OpSort: []SortField{{Field: Id, Direction: OpAsc}}})
 	if _, ok := rows[1]["b"]; ok {
 		t.Fatal("missing became present")
 	}
@@ -188,11 +189,11 @@ func TestStructIO(t *testing.T) {
 	c := createTest(t, openTest(t), Field{Name: "age", Type: TypeInt16}, Field{Name: "name", Type: TypeString, Nullable: true}, Field{Name: "bytes", Type: TypeBytes, Nullable: true})
 	name := "Ada"
 	u := User{ID: "a", Age: 18, Name: &name, Bytes: []byte{1, 2}, hidden: 7}
-	must(t, c.Insert(ctx, u, &User{ID: "b"}, Map{Id: "c", "age": 20}))
+	must(t, c.Insert(ctx, []any{u, &User{ID: "b"}, Map{Id: "c", "age": 20}}))
 	u.Bytes[0] = 9
 	name = "Changed"
 	var users []*User
-	must(t, c.Filter(Map{OpSort: Map{Id: 1}}).Find(ctx, &users))
+	must(t, c.Filter(Map{OpSort: []SortField{{Field: Id, Direction: OpAsc}}}).Find(ctx, &users))
 	if users[0].hidden != 0 || *users[0].Name != "Ada" || users[0].Bytes[0] != 1 || users[1].Name != nil {
 		t.Fatal(users)
 	}
@@ -206,11 +207,11 @@ func TestStructIO(t *testing.T) {
 		Age *int16 `docdb:"age"`
 	}
 	var partial []Partial
-	must(t, c.Filter(Map{Id: "a", OpSelect: Select{"age": true}}).Find(ctx, &partial))
+	must(t, c.Filter(Map{Id: "a", OpSelect: []SelectField{{Field: "age"}}}).Find(ctx, &partial))
 	if *partial[0].Age != 18 {
 		t.Fatal(partial)
 	}
-	must(t, c.Filter(Map{Id: "a", OpSelect: Select{"name": true}}).Find(ctx, &partial))
+	must(t, c.Filter(Map{Id: "a", OpSelect: []SelectField{{Field: "name"}}}).Find(ctx, &partial))
 	if partial[0].Age != nil {
 		t.Fatal(partial)
 	}
@@ -244,11 +245,11 @@ func TestStructIO(t *testing.T) {
 func TestQueryAndOperators(t *testing.T) {
 	db := openTest(t)
 	c := createTest(t, db, Field{Name: "age", Type: TypeInt64}, Field{Name: "name", Type: TypeString}, Field{Name: "bytes", Type: TypeBytes})
-	must(t, c.Insert(ctx, Map{Id: "a", "age": int64(1 << 53), "name": "Ada", "bytes": []byte{1}}, Map{Id: "b", "age": int64(1<<53 + 1), "name": "Bob"}, Map{Id: "c"}))
+	must(t, c.Insert(ctx, []any{Map{Id: "a", "age": int64(1 << 53), "name": "Ada", "bytes": []byte{1}}, Map{Id: "b", "age": int64(1<<53 + 1), "name": "Bob"}, Map{Id: "c"}}))
 	cases := []struct {
 		q Map
 		n int
-	}{{Map{"age": Map{OpGt: int64(1 << 53)}}, 1}, {Map{"age": Map{OpEq: int64(1<<53 + 1)}}, 1}, {Map{"age": Map{OpNe: int64(1 << 53)}}, 2}, {Map{"age": Map{OpExists: false}}, 1}, {Map{"age": Map{OpIn: []int64{1<<53 + 1}}}, 1}, {Map{OpOr: []Map{{Id: "a"}, {Id: "c"}}}, 2}, {Map{OpAnd: []Map{{"age": Map{OpGte: int64(1 << 53)}}, {"name": Map{OpRegex: "^A"}}}}, 1}, {Map{"age": Map{OpNot: Map{OpGt: int64(1 << 53)}}}, 2}, {Map{OpNor: []Map{{Id: "a"}, {Id: "b"}}}, 1}, {Map{"age": Map{OpType: "int64"}}, 2}, {Map{"bytes": Map{OpType: "bytes"}}, 1}, {Map{OpSort: Map{"age": -1}, OpSkip: 1, OpLimit: 1}, 1}}
+	}{{Map{"age": Map{OpGt: int64(1 << 53)}}, 1}, {Map{"age": Map{OpEq: int64(1<<53 + 1)}}, 1}, {Map{"age": Map{OpNe: int64(1 << 53)}}, 2}, {Map{"age": Map{OpExists: false}}, 1}, {Map{"age": Map{OpIn: []int64{1<<53 + 1}}}, 1}, {Map{OpOr: []Map{{Id: "a"}, {Id: "c"}}}, 2}, {Map{OpAnd: []Map{{"age": Map{OpGte: int64(1 << 53)}}, {"name": Map{OpRegex: "^A"}}}}, 1}, {Map{"age": Map{OpNot: Map{OpGt: int64(1 << 53)}}}, 2}, {Map{OpNor: []Map{{Id: "a"}, {Id: "b"}}}, 1}, {Map{"age": Map{OpType: "int64"}}, 2}, {Map{"bytes": Map{OpType: "bytes"}}, 1}, {Map{OpSort: []SortField{{Field: "age", Direction: OpDesc}}, OpSkip: 1, OpLimit: 1}, 1}}
 	for _, tc := range cases {
 		if got := len(find(t, c, tc.q)); got != tc.n {
 			t.Fatalf("%v got %d want %d", tc.q, got, tc.n)
@@ -280,7 +281,7 @@ func TestQueryAndOperators(t *testing.T) {
 func TestSchemaAndIndexes(t *testing.T) {
 	db := openTest(t)
 	c := createTest(t, db, Field{Name: "age", Type: TypeInt}, Field{Name: "name", Type: TypeString, Nullable: true})
-	must(t, c.Insert(ctx, Map{Id: "a", "age": 1, "name": nil}, Map{Id: "b", "age": 1}))
+	must(t, c.Insert(ctx, []any{Map{Id: "a", "age": 1, "name": nil}, Map{Id: "b", "age": 1}}))
 	for _, fields := range [][]Field{{{Name: "required", Type: TypeBool, Required: true}}, {{Op: Mod, Name: "age", Type: TypeInt64}}, {{Op: Mod, Name: "age", Type: TypeInt}, {Op: Del, Name: "age"}}, {{Op: Del, Name: Id}}, {{Op: Mod, Name: "name", Type: TypeString, Nullable: false}}, {{Op: Mod, Name: "name", Type: TypeString, Required: true, Nullable: true}}} {
 		reject(t, c.Alter(ctx, fields))
 	}
@@ -304,7 +305,7 @@ func TestSchemaAndIndexes(t *testing.T) {
 	must(t, err)
 	must(t, c.Index(ctx, Index{Op: Mod, Field: "age", Type: IndexUnique}))
 	reject(t, c.Insert(ctx, Map{"age": 1}))
-	reject(t, c.Insert(ctx, Map{"age": 3}, Map{"age": 3}))
+	reject(t, c.Insert(ctx, []any{Map{"age": 3}, Map{"age": 3}}))
 	if len(find(t, c, nil)) != 2 {
 		t.Fatal("partial batch")
 	}
@@ -335,7 +336,7 @@ func TestAllIndexKinds(t *testing.T) {
 	for _, typ := range []string{IndexHashTable, IndexSkipTable, IndexUnique, IndexInvertedRoaring} {
 		t.Run(typ, func(t *testing.T) {
 			c := createTest(t, openTest(t), Field{Name: "n", Type: TypeUint64}, Field{Name: "b", Type: TypeBytes, Nullable: true})
-			must(t, c.Insert(ctx, Map{Id: "a", "n": uint64(math.MaxUint64), "b": []byte{}}, Map{Id: "b", "n": uint64(math.MaxUint64 - 1), "b": nil}))
+			must(t, c.Insert(ctx, []any{Map{Id: "a", "n": uint64(math.MaxUint64), "b": []byte{}}, Map{Id: "b", "n": uint64(math.MaxUint64 - 1), "b": nil}}))
 			queries := []Map{{"n": uint64(math.MaxUint64)}, {"n": Map{OpGt: uint64(math.MaxUint64 - 1)}}, {"n": Map{OpLt: uint64(math.MaxUint64)}}, {"n": Map{OpIn: []uint64{math.MaxUint64}}}, {"n": float64(math.MaxUint64)}}
 			expected := make([][]Map, len(queries))
 			for i, q := range queries {
@@ -412,8 +413,8 @@ func TestTransactions(t *testing.T) {
 }
 func TestAggregation(t *testing.T) {
 	c := createTest(t, openTest(t), Field{Name: "n", Type: TypeInt64}, Field{Name: "u", Type: TypeUint64}, Field{Name: "f", Type: TypeFloat32}, Field{Name: "g", Type: TypeString})
-	must(t, c.Insert(ctx, Map{"n": int64(1 << 53), "u": uint64(2), "f": float32(1.5), "g": "a"}, Map{"n": int64(1), "u": uint64(3), "f": float32(2.5), "g": "a"}))
-	rows, err := aggregateForTest(c, ctx, []Map{{OpMatch: Map{"g": "a"}}, {OpGroup: Map{Id: "$g", "sum": Map{OpSum: "$n"}, "usum": Map{OpSum: "$u"}, "avg": Map{OpAvg: "$f"}, "min": Map{OpMin: "$n"}, "max": Map{OpMax: "$f"}, "count": Map{OpCount: Map{}}}}})
+	must(t, c.Insert(ctx, []any{Map{"n": int64(1 << 53), "u": uint64(2), "f": float32(1.5), "g": "a"}, Map{"n": int64(1), "u": uint64(3), "f": float32(2.5), "g": "a"}}))
+	rows, err := queryForTest(c, ctx, Map{"g": "a", OpGroup: []string{"g"}, OpSelect: []SelectField{{Field: "n", Alias: "sum", Op: OpSum}, {Field: "u", Alias: "usum", Op: OpSum}, {Field: "f", Alias: "avg", Op: OpAvg}, {Field: "n", Alias: "min", Op: OpMin}, {Field: "f", Alias: "max", Op: OpMax}, {Field: "*", Alias: "count", Op: OpCount}}})
 	must(t, err)
 	got := rows[0]
 	if got["sum"] != int64(1<<53+1) || got["usum"] != uint64(5) || got["avg"] != float64(2) || got["min"] != int64(1) || got["max"] != float32(2.5) || got["count"] != int64(2) {
@@ -421,15 +422,15 @@ func TestAggregation(t *testing.T) {
 	}
 	_, err = c.Update(ctx, nil, Map{"u": uint64(math.MaxUint64)})
 	must(t, err)
-	_, err = aggregateForTest(c, ctx, []Map{{OpGroup: Map{Id: nil, "sum": Map{OpSum: "$u"}}}})
+	_, err = queryForTest(c, ctx, Map{OpSelect: []SelectField{{Field: "u", Alias: "sum", Op: OpSum}}})
 	reject(t, err)
 	_, err = c.Update(ctx, nil, Map{"n": int64(math.MaxInt64)})
 	must(t, err)
-	_, err = aggregateForTest(c, ctx, []Map{{OpGroup: Map{Id: nil, "sum": Map{OpSum: "$n"}}}})
+	_, err = queryForTest(c, ctx, Map{OpSelect: []SelectField{{Field: "n", Alias: "sum", Op: OpSum}}})
 	reject(t, err)
-	rows, err = aggregateForTest(c, ctx, []Map{{OpSort: Map{"g": 1}}, {OpLimit: 1}, {OpSkip: 0}, {OpGroup: Map{Id: nil, "count": Map{OpCount: Map{}}}}})
+	rows, err = queryForTest(c, ctx, Map{OpSelect: []SelectField{{Field: "*", Alias: "count", Op: OpCount}}, OpSort: []SortField{{Field: "count", Direction: OpAsc}}, OpLimit: 1, OpSkip: 0})
 	must(t, err)
-	if rows[0]["count"] != int64(1) {
+	if rows[0]["count"] != int64(2) {
 		t.Fatal(rows)
 	}
 }
@@ -497,10 +498,10 @@ func TestTransactionBatchIsolationAndUniqueSwap(t *testing.T) {
 	db := openTest(t)
 	c := createTest(t, db, Field{Name: "n", Type: TypeInt})
 	must(t, c.Index(ctx, Index{Field: "n", Type: IndexUnique}))
-	must(t, c.Insert(ctx, Map{Id: "a", "n": 1}, Map{Id: "b", "n": 2}))
+	must(t, c.Insert(ctx, []any{Map{Id: "a", "n": 1}, Map{Id: "b", "n": 2}}))
 	must(t, db.Transaction(ctx, func(tx *Tx) error {
 		tc := tx.Collection("items")
-		reject(t, tc.Insert(ctx, Map{Id: "new", "n": 3}, Map{Id: "bad", "unknown": true}))
+		reject(t, tc.Insert(ctx, []any{Map{Id: "new", "n": 3}, Map{Id: "bad", "unknown": true}}))
 		if len(find(t, tc, nil)) != 2 {
 			t.Fatal("failed insert staged first document")
 		}
@@ -508,7 +509,7 @@ func TestTransactionBatchIsolationAndUniqueSwap(t *testing.T) {
 		must(t, err)
 		_, err = tc.Update(ctx, Map{Id: "b"}, Map{"n": 1})
 		must(t, err)
-		stats, err := aggregateForTest(tc, ctx, []Map{{OpGroup: Map{Id: nil, "sum": Map{OpSum: "$n"}}}})
+		stats, err := queryForTest(tc, ctx, Map{OpSelect: []SelectField{{Field: "n", Alias: "sum", Op: OpSum}}})
 		must(t, err)
 		if stats[0]["sum"] != int64(3) {
 			t.Fatal(stats)
@@ -532,7 +533,7 @@ func TestQueryCycleAndDeferredErrors(t *testing.T) {
 func TestPointerInput(t *testing.T) {
 	c := createTest(t, openTest(t), Field{Name: "n", Type: TypeInt, Nullable: true})
 	n := 5
-	must(t, c.Insert(ctx, Map{Id: "a", "n": &n}, Map{Id: "b", "n": (*int)(nil)}))
+	must(t, c.Insert(ctx, []any{Map{Id: "a", "n": &n}, Map{Id: "b", "n": (*int)(nil)}}))
 	n = 9
 	if find(t, c, Map{Id: "a"})[0]["n"] != 5 || find(t, c, Map{Id: "b"})[0]["n"] != nil {
 		t.Fatal("pointer input")
@@ -542,14 +543,12 @@ func TestPointerInput(t *testing.T) {
 func TestProjectionModes(t *testing.T) {
 	c := createTest(t, openTest(t), Field{Name: "a", Type: TypeInt}, Field{Name: "b", Type: TypeInt})
 	must(t, c.Insert(ctx, Map{Id: "x", "a": 1, "b": 2}))
-	got := find(t, c, Map{OpSelect: Select{"a": true}})
+	got := find(t, c, Map{OpSelect: []SelectField{{Field: "a"}}})
 	if !reflect.DeepEqual(got, []Map{{"a": 1}}) {
 		t.Fatal(got)
 	}
-	got = find(t, c, Map{OpSelect: Select{Id: false, "a": false}})
-	if !reflect.DeepEqual(got, []Map{{"b": 2}}) {
-		t.Fatal(got)
-	}
+	var invalid []Map
+	reject(t, c.Filter(Map{OpSelect: Map{Id: false, "a": false}}).Find(ctx, &invalid))
 }
 func TestManagedTransactionLifecycle(t *testing.T) {
 	db := openTest(t)
@@ -606,7 +605,7 @@ func TestRandomIndexEquivalence(t *testing.T) {
 			for i, v := range values {
 				docs = append(docs, Map{Id: fmt.Sprint(i), "v": v})
 			}
-			must(t, c.Insert(ctx, docs...))
+			must(t, c.Insert(ctx, docs))
 			queries := []Map{}
 			for _, v := range values {
 				for _, op := range []string{OpEq, OpNe, OpGt, OpGte, OpLt, OpLte} {
@@ -647,7 +646,7 @@ func TestOperatorErrorDespiteEarlierNonmatch(t *testing.T) {
 
 func TestTypeFiltersUseStoredTypes(t *testing.T) {
 	c := createTest(t, openTest(t), Field{Name: "n", Type: TypeInt64, Nullable: true}, Field{Name: "s", Type: TypeString}, Field{Name: "b", Type: TypeBool})
-	must(t, c.Insert(ctx, Map{Id: "value", "n": 1, "s": "text", "b": true}, Map{Id: "null", "n": nil}, Map{Id: "missing"}))
+	must(t, c.Insert(ctx, []any{Map{Id: "value", "n": 1, "s": "text", "b": true}, Map{Id: "null", "n": nil}, Map{Id: "missing"}}))
 	for _, tc := range []struct {
 		field, typ string
 		count      int

@@ -10,10 +10,10 @@ import (
 func TestAggregateFindAndOne(t *testing.T) {
 	db := openTest(t)
 	c := createTest(t, db, Field{Name: "age", Type: TypeInt})
-	must(t, c.Insert(ctx, Map{Id: "a", "age": 1}, Map{Id: "b", "age": 2}))
-	pipeline := []Map{{OpMatch: Map{"age": Map{OpGt: 0}}}, {OpGroup: Map{Id: nil, "total": Map{OpSum: "$age"}, "count": Map{OpCount: Map{}}}}}
-	q := c.Aggregate(pipeline)
-	pipeline[0][OpMatch] = Map{"age": 999}
+	must(t, c.Insert(ctx, []any{Map{Id: "a", "age": 1}, Map{Id: "b", "age": 2}}))
+	filter := Map{"age": Map{OpGt: 0}, OpSelect: []SelectField{{Field: "age", Alias: "total", Op: OpSum}, {Field: "*", Alias: "count", Op: OpCount}}}
+	q := c.Filter(filter)
+	filter["age"] = 999
 	type result struct {
 		Total   int64   `docdb:"total"`
 		Count   int64   `docdb:"count"`
@@ -45,14 +45,14 @@ func TestAggregateFindAndOne(t *testing.T) {
 		t.Fatal(m)
 	}
 	var all []Map
-	must(t, c.Aggregate(nil).Find(ctx, &all))
+	must(t, c.Filter(nil).Find(ctx, &all))
 	if len(all) != 2 {
 		t.Fatal(all)
 	}
-	empty := c.Aggregate([]Map{{OpMatch: Map{Id: "missing"}}})
-	one.Total = 99
-	if err := empty.One(ctx, &one); !errors.Is(err, ErrNotFound) || one.Total != 99 {
-		t.Fatal(err, one)
+	empty := c.Filter(Map{Id: "missing"})
+	unchanged := Map{"keep": 99}
+	if err := empty.One(ctx, &unchanged); !errors.Is(err, ErrNotFound) || unchanged["keep"] != 99 {
+		t.Fatal(err, unchanged)
 	}
 	all = nil
 	must(t, empty.Find(ctx, &all))
@@ -64,7 +64,7 @@ func TestAggregateFindAndOne(t *testing.T) {
 func TestAggregateQueryErrors(t *testing.T) {
 	c := createTest(t, openTest(t), Field{Name: "age", Type: TypeInt})
 	must(t, c.Insert(ctx, Map{Id: "a", "age": 1}))
-	q := c.Aggregate([]Map{{OpGroup: Map{Id: nil, "total": Map{OpCount: Map{}}}}})
+	q := c.Filter(Map{OpSelect: []SelectField{{Field: "*", Alias: "total", Op: OpCount}}})
 	var bad []struct {
 		Total string `docdb:"total"`
 	}
@@ -83,7 +83,7 @@ func TestAggregateQueryErrors(t *testing.T) {
 	if err := q.Find(cancelled, &rows); !errors.Is(err, context.Canceled) {
 		t.Fatal(err)
 	}
-	invalid := c.Aggregate([]Map{{OpMatch: Map{"age": make(chan int)}}})
+	invalid := c.Filter(Map{"age": make(chan int)})
 	reject(t, invalid.Find(ctx, &rows))
 	var one Map
 	reject(t, invalid.One(ctx, &one))

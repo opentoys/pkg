@@ -18,7 +18,7 @@ func TestTransactionOverlayVisibilityAndAtomicity(t *testing.T) {
 			c := createTest(t, db, Field{Name: "n", Type: TypeInt8})
 			must(t, c.Index(ctx, Index{Field: "n", Type: IndexUnique}))
 			original := []Map{{Id: "a", "n": int8(1)}, {Id: "b", "n": int8(2)}, {Id: "c", "n": int8(3)}}
-			must(t, c.Insert(ctx, original[0], original[1], original[2]))
+			must(t, c.Insert(ctx, []any{original[0], original[1], original[2]}))
 			other := db.Collection("events")
 			must(t, other.Create(ctx, Schema{}))
 			tx, err := db.Begin(ctx)
@@ -44,7 +44,7 @@ func TestTransactionOverlayVisibilityAndAtomicity(t *testing.T) {
 			must(t, err)
 			reject(t, tc.Insert(ctx, Map{Id: "a", "n": 40}))
 			reject(t, tc.Insert(ctx, Map{Id: "new", "n": 40}))
-			reject(t, tc.Insert(ctx, Map{Id: "partial", "n": 40}, Map{Id: "new", "n": 50}))
+			reject(t, tc.Insert(ctx, []any{Map{Id: "partial", "n": 40}, Map{Id: "new", "n": 50}}))
 			_, err = tc.Update(ctx, nil, Map{"n": Map{OpInc: 100}})
 			reject(t, err)
 			want := []Map{{Id: "a", "n": int8(10)}, {Id: "b", "n": int8(20)}, {Id: "new", "n": int8(31)}}
@@ -59,11 +59,11 @@ func TestTransactionOverlayVisibilityAndAtomicity(t *testing.T) {
 			if len(typed) != 2 || typed[0].ID != "b" || typed[1].ID != "new" {
 				t.Fatal(typed)
 			}
-			for _, pipeline := range [][]Map{
-				{{OpGroup: Map{Id: nil, "count": Map{OpCount: Map{}}}}},
-				{{OpMatch: Map{"n": Map{OpGt: 0}}}, {OpGroup: Map{Id: nil, "count": Map{OpCount: Map{}}, "sum": Map{OpSum: "$n"}}}},
+			for _, filter := range []Map{
+				{OpSelect: []SelectField{{Field: "*", Alias: "count", Op: OpCount}}},
+				{"n": Map{OpGt: 0}, OpSelect: []SelectField{{Field: "*", Alias: "count", Op: OpCount}, {Field: "n", Alias: "sum", Op: OpSum}}},
 			} {
-				rows, err := aggregateForTest(tc, ctx, pipeline)
+				rows, err := queryForTest(tc, ctx, filter)
 				must(t, err)
 				if rows[0]["count"] != int64(3) {
 					t.Fatal(rows)
@@ -104,7 +104,7 @@ func (f *countedCommitFile) Sync() error                 { f.syncs++; return f.f
 func TestTransactionLogsOnlyFinalRows(t *testing.T) {
 	db := openTest(t)
 	c := createTest(t, db, Field{Name: "n", Type: TypeInt})
-	must(t, c.Insert(ctx, Map{Id: "a", "n": 1}, Map{Id: "b", "n": 2}))
+	must(t, c.Insert(ctx, []any{Map{Id: "a", "n": 1}, Map{Id: "b", "n": 2}}))
 	other := db.Collection("events")
 	must(t, other.Create(ctx, Schema{}))
 	info, err := db.file.Stat()

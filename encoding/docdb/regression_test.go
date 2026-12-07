@@ -17,7 +17,7 @@ func TestUTF8MetadataValidation(t *testing.T) {
 	reject(t, c.Alter(ctx, []Field{{Name: bad, Type: TypeInt}}))
 	reject(t, c.Index(ctx, Index{Field: bad, Type: IndexHashTable}))
 	for _, id := range []any{bad, &bad} {
-		reject(t, c.Insert(ctx, Map{Id: "valid"}, Map{Id: id}))
+		reject(t, c.Insert(ctx, []any{Map{Id: "valid"}, Map{Id: id}}))
 	}
 	if len(find(t, c, nil)) != 0 {
 		t.Fatal("invalid batch published data")
@@ -40,24 +40,24 @@ func TestUTF8MetadataValidation(t *testing.T) {
 
 func TestAggregateNullSortMatchesFind(t *testing.T) {
 	c := createTest(t, openTest(t), Field{Name: "n", Type: TypeInt, Nullable: true})
-	must(t, c.Insert(ctx, Map{Id: "a", "n": 2}, Map{Id: "b", "n": nil}, Map{Id: "c", "n": 1}, Map{Id: "d"}, Map{Id: "e", "n": 1}))
+	must(t, c.Insert(ctx, []any{Map{Id: "a", "n": 2}, Map{Id: "b", "n": nil}, Map{Id: "c", "n": 1}, Map{Id: "d"}, Map{Id: "e", "n": 1}}))
 	for _, direction := range []int{1, -1} {
-		sort := Map{"n": direction}
-		want := find(t, c, Map{OpSort: sort})
-		got, err := aggregateForTest(c, ctx, []Map{{OpSort: sort}})
+		sort := []SortField{{Field: "n", Direction: direction > 0}}
+		want := find(t, c, Map{OpSort: []SortField{{Field: "n", Direction: direction > 0}}})
+		got, err := queryForTest(c, ctx, Map{OpSort: sort})
 		must(t, err)
 		if !reflect.DeepEqual(got, want) {
 			t.Fatalf("direction %d: got %v want %v", direction, got, want)
 		}
-		got, err = aggregateForTest(c, ctx, []Map{{OpSort: sort}, {OpLimit: 2}})
+		got, err = queryForTest(c, ctx, Map{OpSort: sort, OpLimit: 2})
 		must(t, err)
 		if !reflect.DeepEqual(got, want[:2]) {
 			t.Fatal("wrong page", got)
 		}
 	}
 	// Also exercise sorting after the source group optimization.
-	pipeline := []Map{{OpGroup: Map{Id: "$n", "n": Map{OpMin: "$n"}}}, {OpSort: Map{"n": 1}}}
-	groups, err := aggregateForTest(c, ctx, pipeline)
+	pipeline := Map{OpGroup: []string{"n"}, OpSelect: []SelectField{{Field: "n", Op: OpMin}}, OpSort: []SortField{{Field: "n", Direction: OpAsc}}}
+	groups, err := queryForTest(c, ctx, pipeline)
 	must(t, err)
 	if len(groups) != 3 || groups[0]["n"] != nil || groups[1]["n"] != 1 || groups[2]["n"] != 2 {
 		t.Fatal(groups)
@@ -95,11 +95,11 @@ func TestAverageAccumulatesExactly(t *testing.T) {
 				sum.Add(sum, r)
 			}
 			docs = append(docs, Map{"n": nil}, Map{})
-			must(t, c.Insert(ctx, docs...))
+			must(t, c.Insert(ctx, docs))
 			want, _ := sum.Quo(sum, big.NewRat(int64(len(tc.values)), 1)).Float64()
-			group := Map{OpGroup: Map{Id: nil, "avg": Map{OpAvg: "$n"}}}
-			for _, pipeline := range [][]Map{{group}, {{OpSkip: 0}, group}} {
-				rows, err := aggregateForTest(c, ctx, pipeline)
+			group := Map{OpSelect: []SelectField{{Field: "n", Alias: "avg", Op: OpAvg}}}
+			for _, pipeline := range []Map{group, {OpSkip: 0, OpSelect: group[OpSelect]}} {
+				rows, err := queryForTest(c, ctx, pipeline)
 				must(t, err)
 				if len(rows) != 1 || rows[0]["avg"] != want {
 					t.Fatalf("got %v want %.17g", rows, want)
@@ -107,7 +107,7 @@ func TestAverageAccumulatesExactly(t *testing.T) {
 			}
 			tx, err := db.Begin(ctx)
 			must(t, err)
-			rows, err := aggregateForTest(tx.Collection("items"), ctx, []Map{group})
+			rows, err := queryForTest(tx.Collection("items"), ctx, group)
 			must(t, err)
 			must(t, tx.Rollback())
 			if rows[0]["avg"] != want {
@@ -116,8 +116,8 @@ func TestAverageAccumulatesExactly(t *testing.T) {
 		})
 	}
 	c := createTest(t, openTest(t), Field{Name: "n", Type: TypeInt64, Nullable: true})
-	must(t, c.Insert(ctx, Map{}, Map{"n": nil}))
-	rows, err := aggregateForTest(c, ctx, []Map{{OpGroup: Map{Id: nil, "avg": Map{OpAvg: "$n"}}}})
+	must(t, c.Insert(ctx, []any{Map{}, Map{"n": nil}}))
+	rows, err := queryForTest(c, ctx, Map{OpSelect: []SelectField{{Field: "n", Alias: "avg", Op: OpAvg}}})
 	must(t, err)
 	if rows[0]["avg"] != nil {
 		t.Fatal(rows)

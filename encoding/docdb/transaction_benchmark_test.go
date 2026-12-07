@@ -28,7 +28,7 @@ func BenchmarkTransactionInsert(b *testing.B) {
 				for i := range docs {
 					docs[i] = Map{Id: fmt.Sprintf("base%d", i)}
 				}
-				if err := c.Insert(ctx, docs...); err != nil {
+				if err := c.Insert(ctx, docs); err != nil {
 					b.Fatal(err)
 				}
 			}

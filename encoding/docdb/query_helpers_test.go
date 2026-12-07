@@ -10,8 +10,8 @@ import (
 func TestOneAndPluck(t *testing.T) {
 	db := openTest(t)
 	c := createTest(t, db, Field{Name: "name", Type: TypeString, Nullable: true}, Field{Name: "age", Type: TypeInt})
-	must(t, c.Insert(ctx, Map{Id: "a", "name": "Ada", "age": 1}, Map{Id: "b", "name": nil, "age": 2}, Map{Id: "c", "age": 3}))
-	q := c.Filter(Map{OpSort: Map{"age": -1}, OpLimit: 2, OpSelect: Select{"age": true}})
+	must(t, c.Insert(ctx, []any{Map{Id: "a", "name": "Ada", "age": 1}, Map{Id: "b", "name": nil, "age": 2}, Map{Id: "c", "age": 3}}))
+	q := c.Filter(Map{OpSort: []SortField{{Field: "age", Direction: OpDesc}}, OpLimit: 2, OpSelect: []SelectField{{Field: "age"}}})
 	var one Map
 	must(t, q.One(ctx, &one))
 	if len(one) != 1 || one["age"] != 3 {

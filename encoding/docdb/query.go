@@ -5,21 +5,18 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"math/big"
 	"reflect"
 	"regexp"
 	"sort"
 	"strings"
 )
 
-type sortField struct {
-	Field string
-	Desc  bool
-}
-
 type findOptions struct {
-	Projection  Select
-	Sort        []sortField
+	Projection  []SelectField
+	Group       []string
+	HasSelect   bool
+	HasGroup    bool
+	Sort        []SortField
 	Skip, Limit int
 }
 
@@ -32,6 +29,12 @@ func cloneExpression(v any, depth int) (any, error) {
 	if v == nil {
 		return nil, nil
 	}
+	switch v := v.(type) {
+	case []SelectField:
+		return append([]SelectField{}, v...), nil
+	case []SortField:
+		return append([]SortField{}, v...), nil
+	}
 	x := reflect.ValueOf(v)
 	switch x.Kind() {
 	case reflect.Map:
@@ -41,6 +44,12 @@ func cloneExpression(v any, depth int) (any, error) {
 		out := Map{}
 		iter := x.MapRange()
 		for iter.Next() {
+			if iter.Key().String() == OpGroup {
+				if fields, ok := iter.Value().Interface().([]string); ok {
+					out[OpGroup] = append([]string{}, fields...)
+					continue
+				}
+			}
 			v, err := cloneExpression(iter.Value().Interface(), depth+1)
 			if err != nil {
 				return nil, err
@@ -386,7 +395,7 @@ func filtered(ctx context.Context, c *collectionState, rows rowSet, filter Map, 
 			}
 			n := compareSort(a, b)
 			if n != 0 {
-				if f.Desc {
+				if f.Direction == OpDesc {
 					return n > 0
 				}
 				return n < 0
@@ -428,21 +437,24 @@ func findQuery(filter Map) (Map, findOptions, error) {
 		q = v.(map[string]any)
 	}
 	var opts findOptions
-	if value, exists := q[OpSelect]; exists && value != nil {
-		fields, ok := value.(map[string]any)
-		if !ok {
-			return nil, opts, errors.New("docdb: $select requires an object of booleans")
-		}
-		opts.Projection = make(Select, len(fields))
-		for field, value := range fields {
-			visible, ok := value.(bool)
-			if !ok {
-				return nil, opts, errors.New("docdb: $select requires boolean values")
-			}
-			opts.Projection[field] = visible
+	if value, exists := q[OpSelect]; exists {
+		opts.HasSelect = true
+		var ok bool
+		opts.Projection, ok = value.([]SelectField)
+		if !ok || len(opts.Projection) == 0 {
+			return nil, opts, errors.New("docdb: $select requires a nonempty []SelectField")
 		}
 	}
 	delete(q, OpSelect)
+	if value, exists := q[OpGroup]; exists {
+		opts.HasGroup = true
+		var ok bool
+		opts.Group, ok = value.([]string)
+		if !ok || len(opts.Group) == 0 {
+			return nil, opts, errors.New("docdb: $group requires a nonempty []string")
+		}
+	}
+	delete(q, OpGroup)
 	for _, key := range []string{OpSkip, OpLimit} {
 		if value, ok := q[key]; ok {
 			n, err := countArgument(value)
@@ -458,31 +470,15 @@ func findQuery(filter Map) (Map, findOptions, error) {
 		}
 	}
 	if value, ok := q[OpSort]; ok {
-		fields, ok := value.(map[string]any)
+		fields, ok := value.([]SortField)
 		if !ok || len(fields) == 0 {
-			return nil, opts, errors.New("docdb: $sort requires a nonempty object")
+			return nil, opts, errors.New("docdb: $sort requires a nonempty []SortField")
 		}
-		keys := make([]string, 0, len(fields))
-		for field := range fields {
-			keys = append(keys, field)
-		}
-		sort.Strings(keys)
-		for _, field := range keys {
-			if field == "" {
-				return nil, opts, errors.New("docdb: empty sort field")
+		for _, f := range fields {
+			if !validName(f.Field) {
+				return nil, opts, errors.New("docdb: invalid sort field")
 			}
-			var desc bool
-			switch direction := fields[field].(type) {
-			case bool:
-				desc = !direction
-			default:
-				n, ok := number(direction)
-				if !ok || (n.Cmp(big.NewRat(1, 1)) != 0 && n.Cmp(big.NewRat(-1, 1)) != 0) {
-					return nil, opts, errors.New("docdb: invalid sort direction")
-				}
-				desc = n.Sign() < 0
-			}
-			opts.Sort = append(opts.Sort, sortField{Field: field, Desc: desc})
+			opts.Sort = append(opts.Sort, f)
 		}
 		delete(q, OpSort)
 	}
