@@ -21,6 +21,8 @@ type Customer struct {
 	Age        uint8  `docdb:"age"`
 }
 
+var idreg = regexp.MustCompile("a8")
+
 // 137,447
 func TestXxx(t *testing.T) {
 	var ctx = context.Background()
@@ -72,7 +74,7 @@ func TestXxx(t *testing.T) {
 	}
 	if e = users.Filter(docdb.Map{}).
 		Where(docdb.Map{
-			"_id":  docdb.OpRegexf(regexp.MustCompile("a8")),
+			"_id":  docdb.OpRegexf(idreg),
 			"age":  docdb.OpLtef(uint8(18)),
 			"name": docdb.Map{"$like": "12"},
 		}).

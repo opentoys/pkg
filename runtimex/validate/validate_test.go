@@ -2,10 +2,31 @@ package validate
 
 import (
 	"errors"
+	"fmt"
 	"math"
+	"regexp"
+	"strings"
 	"sync"
 	"testing"
 )
+
+func TestRegexp(t *testing.T) {
+	type Params struct {
+		Name int `validate:"regexp=[0-9]{1%2C10};用户名非法"`
+	}
+	validate.Register("regexp", func(value any, argument string) error {
+		v, ok := value.(string)
+		if !ok {
+			return errors.New("only string type use regexp")
+		}
+		reg := regexp.MustCompile(strings.ReplaceAll(argument, "%2C", ","))
+		if !reg.MatchString(v) {
+			return errors.New("正则匹配失败")
+		}
+		return nil
+	})
+	fmt.Println(validate.Validate(&Params{}))
+}
 
 func TestValidate(t *testing.T) {
 	type request struct {

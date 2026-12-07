@@ -38,7 +38,25 @@ err := validate.Validate(Request{Name: "Ada", Age: 20, Role: "user"})
 
 ## 自定义检查器
 
-通过 `Validator.Register` 注册规则。函数接收字段原值（包括指针）和 `=` 后的参数，返回 `nil` 表示通过；返回的错误可通过 `errors.Is` 获取。注册应在并发校验开始前完成，内置规则不能覆盖。
+包级 `validate.Register` 将规则注册到全局验证器，之后可通过包级 `validate.Validate` 使用：
+
+```go
+err := validate.Register("global_even", func(value any, _ string) error {
+    n, ok := value.(int)
+    if !ok || n%2 != 0 {
+        return errors.New("必须为偶数")
+    }
+    return nil
+})
+if err != nil { return err }
+
+type Input struct { Number int `validate:"global_even"` }
+err = validate.Validate(Input{Number: 4})
+```
+
+全局规则在进程内共享；重复注册同名规则会返回错误。`validate.New()` 创建的验证器使用独立的规则集合，不会自动包含全局自定义规则。无论使用全局还是独立验证器，都应在并发校验开始前完成注册，不要并发注册和校验。
+
+也可以通过 `Validator.Register` 注册规则。函数接收字段原值（包括指针）和 `=` 后的参数，返回 `nil` 表示通过；返回的错误可通过 `errors.Is` 获取。注册应在并发校验开始前完成，内置规则不能覆盖。
 
 不带参数时，使用 `validate:"even"`，回调的 `argument` 是空字符串：
 
