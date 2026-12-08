@@ -40,21 +40,21 @@ func loadenv(envs map[string]string, v any) (e error) {
 		if !field.CanSet() { // 跳过不可设置的字段（如私有字段）
 			continue
 		}
-		name := cmp.Or(rt.Field(i).Tag.Get("env"), stringx.UnderscoreName(rt.Field(i).Name)) // 使用字段名的大写形式作为环境变量名
+		name := cmp.Or(rt.Field(i).Tag.Get("env"), stringx.UnderscoreName(rt.Field(i).Name)) // 下划线命名并转大写
 		tags := strings.Split(name, ",")
 		ename := strings.ToUpper(tags[0])
+		if ename == "-" {
+			continue
+		}
 		var val string
-		if len(envs) == 0 && len(tags) > 1 {
-			val = tags[0]
-		} else {
-			var ok bool
-			val, ok = envs[ename] // 读取环境变量（也可以用 os.Getenv(envName)）
-			if !ok || val == "" {
-				val, ok = os.LookupEnv(ename)
-				if (!ok || val == "") && len(tags) > 1 {
-					val = tags[1]
-				}
-			}
+		if len(envs) > 0 {
+			val = envs[ename]
+		}
+		if val == "" {
+			val, _ = os.LookupEnv(ename)
+		}
+		if val == "" && len(tags) > 1 {
+			val = tags[1]
 		}
 		if val == "" {
 			continue

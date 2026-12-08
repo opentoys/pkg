@@ -2,6 +2,7 @@ package env
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"testing"
 )
@@ -27,5 +28,16 @@ func TestLoadEnv(t *testing.T) {
 		OtherWill int
 	}
 	e := Decode([]byte("PASSWORD=abc#123\nOTHER_WILL=123 # comment\n"), &config)
+	fmt.Println(e, config)
+}
+
+func TestDecodefile(t *testing.T) {
+	var config struct {
+		Password  string
+		Value     string `env:",asd1111"`
+		OtherWill int
+	}
+	os.Setenv("OTHER_WILL", "123")
+	e := Decodefile(&config, ".env")
 	fmt.Println(e, config)
 }
