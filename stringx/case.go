@@ -1,39 +1,46 @@
 package stringx
 
 import (
-	"bytes"
 	"strings"
 	"unicode"
 )
 
-// 驼峰式写法转为下划线写法
+// UnderscoreName 驼峰式写法转为下划线写法
 func UnderscoreName(name string) string {
-	var buf bytes.Buffer
-	for i, r := range name {
-		if unicode.IsUpper(r) {
-			if i != 0 {
-				buf.WriteByte('_')
+	var b strings.Builder
+	b.Grow(len(name) + 4)
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		if c >= 'A' && c <= 'Z' {
+			if i > 0 {
+				b.WriteByte('_')
 			}
-			buf.WriteRune(unicode.ToLower(r))
+			b.WriteByte(c - 'A' + 'a')
 		} else {
-			buf.WriteRune(r)
+			b.WriteByte(c)
 		}
 	}
-	return buf.String()
+	return b.String()
 }
 
-// 下划线写法转为驼峰写法
-func CamelName(name string) string {
-	name = strings.Replace(name, "_", " ", -1)
-	prev := ' '
-	names := []rune(name)
-	for k := range names {
-		if prev == ' ' {
-			prev = names[k]
-			names[k] -= 32
+// CamelName 下划线写法转为驼峰写法
+//
+// pascal=true  -> PascalCase: hello_world => HelloWorld
+//
+// pascal=false -> camelCase:  hello_world => helloWorld
+func CamelName(name string, pascal bool) string {
+	var b strings.Builder
+	b.Grow(len(name))
+	for _, r := range name {
+		if r == '_' {
+			pascal = true
 			continue
 		}
-		prev = names[k]
+		if pascal {
+			pascal = false
+			r = unicode.ToUpper(r)
+		}
+		b.WriteRune(r)
 	}
-	return strings.Replace(name, " ", "", -1)
+	return b.String()
 }
