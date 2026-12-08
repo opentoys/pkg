@@ -58,6 +58,11 @@ func (e *Errcode) Is(target error) bool {
 	return ok && e.Code == t.Code
 }
 
+func ParseJsonBody(r *http.Request, v any) (e error) {
+	defer r.Body.Close()
+	return json.NewDecoder(r.Body).Decode(v)
+}
+
 // http 方法
 const jsontype = "application/json; charset=utf-8"
 
