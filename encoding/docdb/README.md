@@ -426,6 +426,27 @@ db, err := docdb.Open("data.db",
 
 **兼容性：** Codec 接口和记录格式已变更；已有自定义实现需要改为 bytes 接口，旧数据文件不能直接读取。
 
+### 备份
+
+`db.Buckup(ctx, writer)` 从内存中的已提交状态生成快照，写入 docdb 文件格式；快照包含当前集合定义、索引定义和行数据，不包含历史日志或未提交事务。恢复时将输出保存到独立文件，并使用 `docdb.Open` 打开：
+
+```go
+file, err := os.OpenFile("backup.db", os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+if err != nil { return err }
+err = db.Buckup(ctx, file)
+closeErr := file.Close()
+if err != nil { return err }
+if closeErr != nil { return closeErr }
+
+backup, err := docdb.Open("backup.db")
+if err != nil { return err }
+defer backup.Close()
+```
+
+快照使用当前数据库配置的 Codec；恢复时须提供对应的 `WithCodec`。备份不会关闭或同步传入的 writer；写入失败或取消时目标可能不完整，调用者负责处理。不要将当前数据库文件作为目标。
+
+快照序列化和写入 writer 期间独占数据库锁，输出是备份时的一致状态。序列化需要额外内存，内存占用随快照大小增长。取消会在获取锁后、序列化后和分块写入之间检查，无法中断正在执行的 Codec 或 writer 调用。不要在数据库事务回调中调用该数据库的 `Buckup`，writer 也不能直接或间接调用同一数据库，否则会死锁。
+
 文件大于 32 MiB 且过期比例达到阈值时尝试自动压实，也可显式 `db.Compact()`。
 压实保存完整当前 Schema、全部行和用户索引定义，重开时重建索引。
 写入或 Sync 失败后拒绝继续写，保留已发布内存供读取，应关闭并重开以确认磁盘结果。

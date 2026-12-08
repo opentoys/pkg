@@ -347,10 +347,6 @@ func (db *DB) Compact() error {
 }
 
 func (db *DB) compact() error {
-	b, err := db.customRecord(codecRecord{Snapshot: db.snapshot()})
-	if err != nil {
-		return err
-	}
 	dir := filepath.Dir(db.path)
 	f, err := os.CreateTemp(dir, ".docdb-*")
 	if err != nil {
@@ -362,12 +358,9 @@ func (db *DB) compact() error {
 		f.Close()
 		return err
 	}
+	var size int
 	if err = f.Chmod(0600); err == nil {
-		var n int
-		n, err = f.Write(b)
-		if err == nil && n != len(b) {
-			err = io.ErrShortWrite
-		}
+		size, err = db.writeBackup(context.Background(), f)
 	}
 	if err == nil {
 		err = f.Sync()
@@ -382,7 +375,7 @@ func (db *DB) compact() error {
 	}
 	old := db.file
 	db.file = f
-	db.total = int64(len(b))
+	db.total = int64(size)
 	db.live = db.total
 	if err = old.Close(); err != nil {
 		db.failed = true
