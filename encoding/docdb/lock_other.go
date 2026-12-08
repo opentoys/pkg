@@ -2,11 +2,8 @@
 
 package docdb
 
-import (
-	"errors"
-	"os"
-)
+import "os"
 
 func lockDatabase(*os.File) error {
-	return errors.New("docdb: exclusive file access is unsupported on this platform")
+	return ErrExclusiveFileAccessIsUnsupportedOnThisPlatform
 }

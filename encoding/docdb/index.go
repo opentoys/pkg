@@ -3,7 +3,6 @@ package docdb
 import (
 	"context"
 	"encoding/binary"
-	"errors"
 	"fmt"
 	"math"
 	"reflect"
@@ -70,7 +69,7 @@ func buildIndexes(c *collectionState) error {
 	defs := append([]indexDef{{Id, IndexSkipTable}}, c.Indexes...)
 	for _, d := range defs {
 		if c.layout.positions[d.Field] == 0 || idx.fields[d.Field] != nil {
-			return errors.New("docdb: duplicate or unknown index field")
+			return ErrDuplicateOrUnknownIndexField
 		}
 		f := &fieldIndex{kind: d.Type}
 		switch d.Type {
@@ -81,12 +80,12 @@ func buildIndexes(c *collectionState) error {
 		case IndexInvertedRoaring:
 			f.values = map[string]*bitmap{}
 		default:
-			return errors.New("docdb: invalid index type")
+			return ErrInvalidIndexType
 		}
 		idx.fields[d.Field] = f
 	}
 	if uint64(len(c.rows)) > uint64(math.MaxUint32)+1 {
-		return errors.New("docdb: index ID overflow")
+		return ErrIndexIDOverflow
 	}
 	c.indexData = idx
 	for id, row := range c.rows {
@@ -99,7 +98,7 @@ func buildIndexes(c *collectionState) error {
 				return err
 			}
 			if has && i.tree.lookup(OpEq, indexKey(v)).count != 0 {
-				return fmt.Errorf("docdb: duplicate unique field %q", field)
+				return withError(ErrDuplicateUniqueField, fmt.Errorf("docdb: duplicate unique field %q", field))
 			}
 		}
 		n := idx.allocate(id)
@@ -183,7 +182,7 @@ func (c *collectionState) checkPending(pending map[string][]byte) error {
 	idx := c.indexData
 	free := len(idx.free) + removed
 	if uint64(len(idx.ids))+uint64(added)-uint64(min(free, added)) > uint64(math.MaxUint32)+1 {
-		return errors.New("docdb: index ID overflow")
+		return ErrIndexIDOverflow
 	}
 	for field, i := range idx.fields {
 		if i.kind != IndexUnique {
@@ -203,7 +202,7 @@ func (c *collectionState) checkPending(pending map[string][]byte) error {
 			}
 			key := indexKey(v)
 			if seen[key] {
-				return fmt.Errorf("docdb: duplicate unique field %q", field)
+				return withError(ErrDuplicateUniqueField, fmt.Errorf("docdb: duplicate unique field %q", field))
 			}
 			seen[key] = true
 			conflict := false
@@ -213,7 +212,7 @@ func (c *collectionState) checkPending(pending map[string][]byte) error {
 				}
 			})
 			if conflict {
-				return fmt.Errorf("docdb: duplicate unique field %q", field)
+				return withError(ErrDuplicateUniqueField, fmt.Errorf("docdb: duplicate unique field %q", field))
 			}
 		}
 	}

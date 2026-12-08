@@ -1,9 +1,6 @@
 package docdb
 
-import (
-	"context"
-	"errors"
-)
+import "context"
 
 // rowSet reads staged rows before the base; a nil staged row hides a deletion.
 type rowSet struct{ base, staged map[string][]byte }
@@ -52,13 +49,13 @@ func (c *Collection) txCheck(ctx context.Context) error {
 		return err
 	}
 	if !c.tx.active {
-		return errors.New("docdb: transaction closed")
+		return ErrTransactionClosed
 	}
 	if err := c.tx.ctx.Err(); err != nil {
 		return err
 	}
 	if c.tx.db.data[c.name] == nil {
-		return errors.New("docdb: collection not created")
+		return ErrCollectionNotCreated
 	}
 	return nil
 }

@@ -304,6 +304,28 @@ err = restored.Collection("users").Filter(nil).Find(ctx, &rows)
 
 恢复时会根据快照定义重建索引。不要使用当前打开的数据库文件作为备份目标。`Buckup` 在序列化和写入 writer 期间独占锁；writer 不得回调同一数据库，事务回调内也不能备份，否则会死锁。编码和 Codec 的额外内存主要受批次大小影响，取消不能中断正在执行的 Codec 或 Write。
 
+## 错误处理
+
+固定错误及带上下文的 docdb 错误都使用 `*docdb.DocdbError`，并在 [errors.go](errors.go) 中提供公开标识。使用 `errors.As` 判断类型或 `errors.Is` 判断具体错误；错误信息仍包含字段名、操作符或偏移等上下文，底层错误可继续检查。
+
+```go
+err := users.Insert(ctx, docdb.Map{"age": "invalid"}) // 触发字段值类型错误
+var docErr *docdb.DocdbError
+if errors.As(err, &docErr) {                             // 判断是否为 docdb 定义的错误
+    // 可通过 docErr.Error() 查看错误信息
+}
+if errors.Is(err, docdb.ErrFieldValue) {                // 判断字段值错误
+    // 处理字段错误；err.Error() 仍包含具体字段名
+}
+
+err = db.Buckup(ctx, nil)                                // writer 不能为空
+if errors.Is(err, docdb.ErrNilBackupWriter) {            // 判断固定错误
+    // 处理无效参数
+}
+```
+
+`context`、系统 I/O、自定义操作符及 Codec 返回的原始错误保留原来的错误链，可用其自身的错误类型或值判断。
+
 ## 验证
 
 ```sh

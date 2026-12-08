@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"compress/gzip"
 	"encoding/binary"
-	"errors"
 	"fmt"
 	"hash/crc32"
 	"io"
@@ -32,13 +31,13 @@ func (GzipCodec) Encode(data []byte) ([]byte, error) {
 
 func (GzipCodec) Decode(data []byte) ([]byte, error) {
 	if len(data) == 0 {
-		return nil, errors.New("docdb: empty Gzip record")
+		return nil, ErrEmptyGzipRecord
 	}
 	if data[0] == 0 {
 		return data[1:], nil
 	}
 	if data[0] != 1 {
-		return nil, errors.New("docdb: invalid Gzip marker")
+		return nil, ErrInvalidGzipMarker
 	}
 	r, err := gzip.NewReader(bytes.NewReader(data[1:]))
 	if err != nil {
@@ -66,14 +65,14 @@ func registerCodec(db *DB, name string, codec Codec) {
 		return
 	}
 	if name == "" || len(name) > 255 || codec == nil {
-		db.codecErr = errors.New("docdb: invalid codec")
+		db.codecErr = ErrInvalidCodec
 		return
 	}
 	value := reflect.ValueOf(codec)
 	switch value.Kind() {
 	case reflect.Chan, reflect.Func, reflect.Map, reflect.Pointer, reflect.Slice:
 		if value.IsNil() {
-			db.codecErr = errors.New("docdb: invalid codec")
+			db.codecErr = ErrInvalidCodec
 			return
 		}
 	}
@@ -81,7 +80,7 @@ func registerCodec(db *DB, name string, codec Codec) {
 		db.codecs = map[string]Codec{}
 	}
 	if _, ok := db.codecs[name]; ok {
-		db.codecErr = fmt.Errorf("docdb: duplicate codec %q", name)
+		db.codecErr = withError(ErrDuplicateCodec, fmt.Errorf("docdb: duplicate codec %q", name))
 		return
 	}
 	db.codecs[name] = codec
@@ -104,7 +103,7 @@ func (db *DB) customRecord(record codecRecord) ([]byte, error) {
 		var err error
 		encoded, err = db.codecs[name].Encode(encoded)
 		if err != nil {
-			return nil, fmt.Errorf("docdb: codec %q encode: %w", name, err)
+			return nil, withError(ErrCodecEncode, fmt.Errorf("docdb: codec %q encode: %w", name, err))
 		}
 	}
 	b := make([]byte, headerSize+2+len(name)+len(encoded))
@@ -121,26 +120,26 @@ func (db *DB) customRecord(record codecRecord) ([]byte, error) {
 func (db *DB) decodeRecord(payload []byte) (codecRecord, error) {
 	var record codecRecord
 	if len(payload) < 2 {
-		return record, errors.New("docdb: invalid codec record")
+		return record, ErrInvalidCodecRecord
 	}
 	if payload[0] != 0 {
-		return record, errors.New("docdb: unsupported record format")
+		return record, ErrUnsupportedRecordFormat
 	}
 	n := int(payload[1])
 	if len(payload) < 2+n {
-		return record, errors.New("docdb: invalid codec record")
+		return record, ErrInvalidCodecRecord
 	}
 	name := string(payload[2 : 2+n])
 	payload = payload[2+n:]
 	if name != "" {
 		codec, ok := db.codecs[name]
 		if !ok {
-			return record, fmt.Errorf("docdb: codec %q not registered", name)
+			return record, withError(ErrCodecNotRegistered, fmt.Errorf("docdb: codec %q not registered", name))
 		}
 		var err error
 		payload, err = codec.Decode(payload)
 		if err != nil {
-			return record, fmt.Errorf("docdb: codec %q decode: %w", name, err)
+			return record, withError(ErrCodecDecode, fmt.Errorf("docdb: codec %q decode: %w", name, err))
 		}
 	}
 	return recordDecode(payload)

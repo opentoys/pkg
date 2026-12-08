@@ -2,7 +2,6 @@ package docdb
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"reflect"
 )
@@ -23,11 +22,11 @@ func (c *Collection) read(ctx context.Context, fn func(*collectionState) error) 
 		return err
 	}
 	if c.db.closed {
-		return errors.New("docdb: closed")
+		return ErrClosed
 	}
 	s := c.db.data[c.name]
 	if s == nil {
-		return errors.New("docdb: collection not created")
+		return ErrCollectionNotCreated
 	}
 	if err := ctx.Err(); err != nil {
 		return err
@@ -71,11 +70,11 @@ func (c *Collection) write(ctx context.Context, fn func(*collectionState, rowSet
 		return err
 	}
 	if db.closed {
-		return errors.New("docdb: closed")
+		return ErrClosed
 	}
 	s := db.data[c.name]
 	if s == nil {
-		return errors.New("docdb: collection not created")
+		return ErrCollectionNotCreated
 	}
 	if err := ctx.Err(); err != nil {
 		return err
@@ -101,7 +100,7 @@ func (c *Collection) Insert(ctx context.Context, value any) error {
 			count = values.Len()
 		}
 		if count == 0 {
-			return nil, errors.New("docdb: no documents")
+			return nil, ErrNoDocuments
 		}
 		pending := make(map[string][]byte, count)
 		for i := 0; i < count; i++ {
@@ -135,10 +134,10 @@ func (c *Collection) Insert(ctx context.Context, value any) error {
 			}
 			key, ok := id.(string)
 			if !ok || !validID(key) {
-				return nil, errors.New("docdb: _id must be a nonempty UTF-8 string")
+				return nil, ErrIDMustBeANonemptyUTF8String
 			}
 			if rows.get(key) != nil || pending[key] != nil {
-				return nil, fmt.Errorf("docdb: duplicate _id %q", key)
+				return nil, withError(ErrDuplicateID, fmt.Errorf("docdb: duplicate _id %q", key))
 			}
 			row, err := s.layout.encode(copy)
 			if err != nil {
@@ -157,18 +156,18 @@ func (c *Collection) Update(ctx context.Context, filter, update Map) (int, error
 			return nil, err
 		}
 		if u == nil || len(u.(Map)) == 0 {
-			return nil, errors.New("docdb: empty update")
+			return nil, ErrEmptyUpdate
 		}
 		for k, v := range u.(Map) {
 			pos := s.layout.positions[k]
 			if k == Id || !validName(k) || pos == 0 {
-				return nil, errors.New("docdb: invalid update field")
+				return nil, ErrInvalidUpdateField
 			}
 			field := s.layout.fields[pos-1]
 			set := true
 			if ops, ok := v.(Map); ok {
 				if len(ops) != 1 {
-					return nil, errors.New("docdb: update requires one operator")
+					return nil, ErrUpdateRequiresOneOperator
 				}
 				for op, arg := range ops {
 					switch op {
@@ -176,19 +175,19 @@ func (c *Collection) Update(ctx context.Context, filter, update Map) (int, error
 						v = arg
 					case OpUnset:
 						if field.Required {
-							return nil, errors.New("docdb: cannot unset required field")
+							return nil, ErrCannotUnsetRequiredField
 						}
 						set = false
 					case OpInc, OpDcr:
 						if _, ok := number(arg); !ok {
-							return nil, errors.New("docdb: invalid increment")
+							return nil, ErrInvalidIncrement
 						}
 						if _, ok := number(reflect.Zero(scalarTypes[field.Type]).Interface()); !ok {
-							return nil, errors.New("docdb: increment requires numeric field")
+							return nil, ErrIncrementRequiresNumericField
 						}
 						set = false
 					default:
-						return nil, errors.New("docdb: unsupported update operator")
+						return nil, ErrUnsupportedUpdateOperator
 					}
 				}
 			}

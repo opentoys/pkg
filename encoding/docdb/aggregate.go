@@ -2,7 +2,6 @@ package docdb
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"math/big"
 	"reflect"
@@ -29,10 +28,10 @@ func validateOptions(c *collectionState, opts findOptions) (bool, error) {
 	groups := map[string]bool{}
 	for _, field := range opts.Group {
 		if c.layout.positions[field] == 0 {
-			return false, fmt.Errorf("docdb: unknown field %q", field)
+			return false, withError(ErrUnknownField, fmt.Errorf("docdb: unknown field %q", field))
 		}
 		if groups[field] {
-			return false, fmt.Errorf("docdb: duplicate group field %q", field)
+			return false, withError(ErrDuplicateGroupField, fmt.Errorf("docdb: duplicate group field %q", field))
 		}
 		groups[field] = true
 	}
@@ -43,37 +42,37 @@ func validateOptions(c *collectionState, opts findOptions) (bool, error) {
 		}
 		if f.Field != "*" || f.Op != OpCount {
 			if c.layout.positions[f.Field] == 0 {
-				return false, fmt.Errorf("docdb: unknown field %q", f.Field)
+				return false, withError(ErrUnknownField, fmt.Errorf("docdb: unknown field %q", f.Field))
 			}
 		}
 		switch f.Op {
 		case "", OpCount, OpSum, OpAvg, OpMin, OpMax:
 		default:
-			return false, fmt.Errorf("docdb: unsupported aggregate %q", f.Op)
+			return false, withError(ErrUnsupportedAggregate, fmt.Errorf("docdb: unsupported aggregate %q", f.Op))
 		}
 		name := outputName(f)
 		if !validName(name) || names[name] {
-			return false, fmt.Errorf("docdb: invalid or duplicate output field %q", name)
+			return false, withError(ErrInvalidOrDuplicateOutputField, fmt.Errorf("docdb: invalid or duplicate output field %q", name))
 		}
 		names[name] = true
 	}
 	if grouped {
 		if !opts.HasSelect {
-			return false, errors.New("docdb: grouped query requires selection")
+			return false, ErrGroupedQueryRequiresSelection
 		}
 		for _, f := range opts.Projection {
 			if f.Op == "" && !groups[f.Field] {
-				return false, fmt.Errorf("docdb: field %q must be grouped", f.Field)
+				return false, withError(ErrFieldMustBeGrouped, fmt.Errorf("docdb: field %q must be grouped", f.Field))
 			}
 		}
 	}
 	for _, f := range opts.Sort {
 		if opts.HasSelect {
 			if !names[f.Field] {
-				return false, fmt.Errorf("docdb: unknown output field %q", f.Field)
+				return false, withError(ErrUnknownOutputField, fmt.Errorf("docdb: unknown output field %q", f.Field))
 			}
 		} else if c.layout.positions[f.Field] == 0 {
-			return false, fmt.Errorf("docdb: unknown field %q", f.Field)
+			return false, withError(ErrUnknownField, fmt.Errorf("docdb: unknown field %q", f.Field))
 		}
 	}
 	return grouped, nil
@@ -148,7 +147,7 @@ func groupedDocuments(ctx context.Context, c *collectionState, rows rowSet, ids 
 			}
 			r, ok := number(v)
 			if !ok {
-				return nil, fmt.Errorf("docdb: %s requires numeric values", f.Op)
+				return nil, withError(ErrOperatorRequiresNumericValues, fmt.Errorf("docdb: %s requires numeric values", f.Op))
 			}
 			old, exists := g.doc[name]
 			switch f.Op {
@@ -179,7 +178,7 @@ func groupedDocuments(ctx context.Context, c *collectionState, rows rowSet, ids 
 				}
 				if exists {
 					if reflect.TypeOf(old) != reflect.TypeOf(n) {
-						return nil, errors.New("docdb: mixed numeric sum types")
+						return nil, ErrMixedNumericSumTypes
 					}
 					var err error
 					n, err = numericAdd(old, n, false)

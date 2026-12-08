@@ -1,7 +1,6 @@
 package docdb
 
 import (
-	"errors"
 	"fmt"
 	"strings"
 )
@@ -13,11 +12,11 @@ type Operator func(value any, exists bool, operand any) (ok bool, e error)
 // RegisterOperator registers a custom field predicate on this database.
 func (db *DB) RegisterOperator(name string, fn Operator) error {
 	if len(name) < 2 || !strings.HasPrefix(name, Op) || fn == nil {
-		return errors.New("docdb: invalid custom operator")
+		return ErrInvalidCustomOperator
 	}
 	switch name {
 	case OpEq, OpNe, OpGt, OpGte, OpLt, OpLte, OpIn, OpNin, OpType, OpExists, OpRegex, OpInc, OpDcr, OpUnset, OpSet, OpAnd, OpOr, OpNot, OpNor, OpSelect, OpSort, OpSkip, OpLimit, OpGroup, OpMax, OpMin, OpAvg, OpSum, OpCount:
-		return fmt.Errorf("docdb: reserved operator %s", name)
+		return withError(ErrReservedOperator, fmt.Errorf("docdb: reserved operator %s", name))
 	}
 	db.mu.Lock()
 	defer db.mu.Unlock()
@@ -25,7 +24,7 @@ func (db *DB) RegisterOperator(name string, fn Operator) error {
 		db.operators = map[string]Operator{}
 	}
 	if _, ok := db.operators[name]; ok {
-		return fmt.Errorf("docdb: operator already registered: %s", name)
+		return withError(ErrOperatorAlreadyRegistered, fmt.Errorf("docdb: operator already registered: %s", name))
 	}
 	db.operators[name] = fn
 	return nil

@@ -2,7 +2,6 @@ package docdb
 
 import (
 	"encoding/binary"
-	"errors"
 	"fmt"
 	"math"
 	"math/big"
@@ -63,25 +62,25 @@ func exact(v any, t reflect.Type) (any, error) {
 	if x.Type() == t {
 		if x.Kind() == reflect.Float32 || x.Kind() == reflect.Float64 {
 			if _, ok := number(v); !ok {
-				return nil, errors.New("docdb: non-finite number")
+				return nil, ErrNonFiniteNumber
 			}
 		}
 		return v, nil
 	}
 	r, ok := number(v)
 	if !ok {
-		return nil, fmt.Errorf("docdb: cannot convert %T to %v", v, t)
+		return nil, withError(ErrCannotConvert, fmt.Errorf("docdb: cannot convert %T to %v", v, t))
 	}
 	out := reflect.New(t).Elem()
 	switch t.Kind() {
 	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
 		if !r.IsInt() || !r.Num().IsInt64() || out.OverflowInt(r.Num().Int64()) {
-			return nil, errors.New("docdb: integer overflow or inexact conversion")
+			return nil, ErrIntegerOverflowOrInexactConversion
 		}
 		out.SetInt(r.Num().Int64())
 	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
 		if !r.IsInt() || !r.Num().IsUint64() || out.OverflowUint(r.Num().Uint64()) {
-			return nil, errors.New("docdb: unsigned overflow or inexact conversion")
+			return nil, ErrUnsignedOverflowOrInexactConversion
 		}
 		out.SetUint(r.Num().Uint64())
 	case reflect.Float32, reflect.Float64:
@@ -89,10 +88,10 @@ func exact(v any, t reflect.Type) (any, error) {
 		out.SetFloat(f)
 		check, ok := number(out.Interface())
 		if !ok || check.Cmp(r) != 0 {
-			return nil, errors.New("docdb: inexact floating point conversion")
+			return nil, ErrInexactFloatingPointConversion
 		}
 	default:
-		return nil, fmt.Errorf("docdb: cannot convert %T to %v", v, t)
+		return nil, withError(ErrCannotConvert, fmt.Errorf("docdb: cannot convert %T to %v", v, t))
 	}
 	return out.Interface(), nil
 }
@@ -109,11 +108,11 @@ func numericAdd(a, b any, subtract bool) (any, error) {
 	}
 	x, ok := number(a)
 	if !ok {
-		return nil, errors.New("docdb: non-numeric target")
+		return nil, ErrNonNumericTarget
 	}
 	y, ok := number(b)
 	if !ok {
-		return nil, errors.New("docdb: non-numeric operand")
+		return nil, ErrNonNumericOperand
 	}
 	if subtract {
 		x.Sub(x, y)
@@ -127,21 +126,21 @@ func numericAdd(a, b any, subtract bool) (any, error) {
 		f, _ := x.Float64()
 		out.SetFloat(f)
 		if _, ok := number(out.Interface()); !ok {
-			return nil, errors.New("docdb: floating point overflow")
+			return nil, ErrFloatingPointOverflow
 		}
 		return out.Interface(), nil
 	default:
 		if !x.IsInt() {
-			return nil, errors.New("docdb: inexact integer arithmetic")
+			return nil, ErrInexactIntegerArithmetic
 		}
 		if x.Sign() < 0 || t.Kind() >= reflect.Int && t.Kind() <= reflect.Int64 {
 			if !x.Num().IsInt64() {
-				return nil, errors.New("docdb: integer overflow")
+				return nil, ErrIntegerOverflow
 			}
 			return exact(x.Num().Int64(), t)
 		}
 		if !x.Num().IsUint64() {
-			return nil, errors.New("docdb: unsigned overflow")
+			return nil, ErrUnsignedOverflow
 		}
 		return exact(x.Num().Uint64(), t)
 	}
@@ -160,10 +159,10 @@ func newLayout(fields []Field) (*layout, error) {
 	for i, f := range fields {
 		t, ok := scalarTypes[f.Type]
 		if !ok {
-			return nil, fmt.Errorf("docdb: invalid field type %q", f.Type)
+			return nil, withError(ErrInvalidFieldType, fmt.Errorf("docdb: invalid field type %q", f.Type))
 		}
 		if !validName(f.Name) || l.positions[f.Name] != 0 {
-			return nil, fmt.Errorf("docdb: invalid or duplicate field %q", f.Name)
+			return nil, withError(ErrInvalidOrDuplicateField, fmt.Errorf("docdb: invalid or duplicate field %q", f.Name))
 		}
 		l.positions[f.Name] = i + 1
 		l.slots = append(l.slots, l.size)
@@ -172,7 +171,7 @@ func newLayout(fields []Field) (*layout, error) {
 			n = 8
 		}
 		if uint64(l.size)+uint64(n) > math.MaxUint32 {
-			return nil, errors.New("docdb: layout too large")
+			return nil, ErrLayoutTooLarge
 		}
 		l.size += n
 	}
@@ -181,7 +180,7 @@ func newLayout(fields []Field) (*layout, error) {
 func (l *layout) encode(d Map) ([]byte, error) {
 	for k := range d {
 		if l.positions[k] == 0 {
-			return nil, fmt.Errorf("docdb: unknown field %q", k)
+			return nil, withError(ErrUnknownField, fmt.Errorf("docdb: unknown field %q", k))
 		}
 	}
 	return l.encodeWith(func(i int) (any, bool, error) { v, has := d[l.fields[i].Name]; return v, has, nil })
@@ -205,7 +204,7 @@ func (l *layout) encodeValue(row []byte, i int, v any, has bool) ([]byte, error)
 	state := byte(2)
 	if !has {
 		if f.Required {
-			return nil, fmt.Errorf("docdb: required field %q", f.Name)
+			return nil, withError(ErrRequiredField, fmt.Errorf("docdb: required field %q", f.Name))
 		}
 		state = 0
 	} else {
@@ -213,7 +212,7 @@ func (l *layout) encodeValue(row []byte, i int, v any, has bool) ([]byte, error)
 			x := reflect.ValueOf(v)
 			if x.Kind() == reflect.Pointer {
 				if !supported(x.Type().Elem()) {
-					return nil, errors.New("docdb: unsupported pointer type")
+					return nil, ErrUnsupportedPointerType
 				}
 				if x.IsNil() {
 					v = nil
@@ -227,7 +226,7 @@ func (l *layout) encodeValue(row []byte, i int, v any, has bool) ([]byte, error)
 		}
 		if v == nil {
 			if !f.Nullable {
-				return nil, fmt.Errorf("docdb: field %q is not nullable", f.Name)
+				return nil, withError(ErrFieldNotNullable, fmt.Errorf("docdb: field %q is not nullable", f.Name))
 			}
 			state = 1
 		}
@@ -244,7 +243,7 @@ func (l *layout) encodeValue(row []byte, i int, v any, has bool) ([]byte, error)
 	}
 	value, err := exact(v, scalarTypes[f.Type])
 	if err != nil {
-		return nil, fmt.Errorf("docdb: field %q: %w", f.Name, err)
+		return nil, withError(ErrFieldValue, fmt.Errorf("docdb: field %q: %w", f.Name, err))
 	}
 	x := reflect.ValueOf(value)
 	slot := row[off:]
@@ -257,7 +256,7 @@ func (l *layout) encodeValue(row []byte, i int, v any, has bool) ([]byte, error)
 			data = value.([]byte)
 		}
 		if uint64(len(row))+uint64(len(data)) > math.MaxUint32 {
-			return nil, errors.New("docdb: row too large")
+			return nil, ErrRowTooLarge
 		}
 		binary.LittleEndian.PutUint32(slot, uint32(len(row)))
 		binary.LittleEndian.PutUint32(slot[4:], uint32(len(data)))
@@ -347,23 +346,23 @@ func (l *layout) update(row []byte, u Map) ([]byte, error) {
 }
 func (l *layout) value(row []byte, i int) (any, bool, error) {
 	if len(row) < l.size || i < 0 || i >= len(l.fields) {
-		return nil, false, errors.New("docdb: short row")
+		return nil, false, ErrShortRow
 	}
 	f := l.fields[i]
 	state := (row[i/4] >> uint(i%4*2)) & 3
 	switch state {
 	case 0:
 		if f.Required {
-			return nil, false, errors.New("docdb: missing required value")
+			return nil, false, ErrMissingRequiredValue
 		}
 		return nil, false, nil
 	case 1:
 		if !f.Nullable {
-			return nil, false, errors.New("docdb: invalid null")
+			return nil, false, ErrInvalidNull
 		}
 		return nil, true, nil
 	case 3:
-		return nil, false, errors.New("docdb: invalid field state")
+		return nil, false, ErrInvalidFieldState
 	}
 	slot := row[l.slots[i]:]
 	var v any
@@ -371,7 +370,7 @@ func (l *layout) value(row []byte, i int) (any, bool, error) {
 	case TypeString, TypeBytes:
 		off, n := uint64(binary.LittleEndian.Uint32(slot)), uint64(binary.LittleEndian.Uint32(slot[4:]))
 		if off < uint64(l.size) || off+n > uint64(len(row)) {
-			return nil, false, errors.New("docdb: invalid variable offset")
+			return nil, false, ErrInvalidVariableOffset
 		}
 		b := row[off : off+n]
 		if f.Type == TypeString {
@@ -381,7 +380,7 @@ func (l *layout) value(row []byte, i int) (any, bool, error) {
 		}
 	case TypeBool:
 		if slot[0] > 1 {
-			return nil, false, errors.New("docdb: invalid bool")
+			return nil, false, ErrInvalidBool
 		}
 		v = slot[0] == 1
 	case TypeFloat32:
@@ -407,21 +406,21 @@ func (l *layout) value(row []byte, i int) (any, bool, error) {
 	case TypeInt:
 		n := int64(binary.LittleEndian.Uint64(slot))
 		if int64(int(n)) != n {
-			return nil, false, errors.New("docdb: int overflow")
+			return nil, false, ErrIntOverflow
 		}
 		v = int(n)
 	case TypeUint:
 		n := binary.LittleEndian.Uint64(slot)
 		if uint64(uint(n)) != n {
-			return nil, false, errors.New("docdb: uint overflow")
+			return nil, false, ErrUintOverflow
 		}
 		v = uint(n)
 	default:
-		return nil, false, errors.New("docdb: invalid type")
+		return nil, false, ErrInvalidType
 	}
 	if reflect.TypeOf(v).Kind() == reflect.Float32 || reflect.TypeOf(v).Kind() == reflect.Float64 {
 		if _, ok := number(v); !ok {
-			return nil, false, errors.New("docdb: non-finite row")
+			return nil, false, ErrNonFiniteRow
 		}
 	}
 	return v, true, nil
@@ -441,10 +440,10 @@ func (l *layout) decode(row []byte) (Map, error) {
 }
 func (l *layout) validate(row []byte) error {
 	if len(row) < l.size {
-		return errors.New("docdb: short row")
+		return ErrShortRow
 	}
 	if n := len(l.fields) % 4; n != 0 && row[l.header-1]>>uint(n*2) != 0 {
-		return errors.New("docdb: invalid padding state")
+		return ErrInvalidPaddingState
 	}
 	end := l.size
 	for i, f := range l.fields {
@@ -457,13 +456,13 @@ func (l *layout) validate(row []byte) error {
 			slot := row[l.slots[i]:]
 			off, n := uint64(binary.LittleEndian.Uint32(slot)), uint64(binary.LittleEndian.Uint32(slot[4:]))
 			if off != uint64(end) {
-				return errors.New("docdb: noncompact variable row")
+				return ErrNoncompactVariableRow
 			}
 			end += int(n)
 		}
 	}
 	if end != len(row) {
-		return errors.New("docdb: trailing row bytes")
+		return ErrTrailingRowBytes
 	}
 	return nil
 }

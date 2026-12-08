@@ -2,7 +2,6 @@ package docdb
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"reflect"
 	"strings"
@@ -90,7 +89,7 @@ func fieldsOf(d definition) []Field {
 }
 func makeCollection(d definition, rows map[string][]byte) (*collectionState, error) {
 	if !validName(d.Name) {
-		return nil, errors.New("docdb: invalid collection name")
+		return nil, ErrInvalidCollectionName
 	}
 	l, err := newLayout(fieldsOf(d))
 	if err != nil {
@@ -98,11 +97,11 @@ func makeCollection(d definition, rows map[string][]byte) (*collectionState, err
 	}
 	id := l.positions[Id]
 	if id == 0 {
-		return nil, errors.New("docdb: missing _id definition")
+		return nil, ErrMissingIDDefinition
 	}
 	f := l.fields[id-1]
 	if f.Type != TypeString || !f.Required || f.Nullable {
-		return nil, errors.New("docdb: _id must be required non-null string")
+		return nil, ErrIDMustBeRequiredNonNullString
 	}
 	c := &collectionState{definition: d, layout: l, rows: rows}
 	if c.rows == nil {
@@ -114,7 +113,7 @@ func makeCollection(d definition, rows map[string][]byte) (*collectionState, err
 		}
 		v, _, err := l.value(row, l.positions[Id]-1)
 		if err != nil || v != id || !validID(id) {
-			return nil, errors.New("docdb: row _id mismatch")
+			return nil, ErrRowIDMismatch
 		}
 	}
 	err = buildIndexes(c)
@@ -125,7 +124,7 @@ func createDefinition(name string, s Schema) (definition, error) {
 	hasID := false
 	for _, f := range s.Fields {
 		if f.Op != Add {
-			return d, errors.New("docdb: Create accepts Add only")
+			return d, ErrCreateAcceptsAddOnly
 		}
 		hasID = hasID || f.Name == Id
 		d.Fields = append(d.Fields, fieldDef{f.Name, f.Type, f.Required, f.Nullable})
@@ -135,7 +134,7 @@ func createDefinition(name string, s Schema) (definition, error) {
 	}
 	for _, i := range s.Indexes {
 		if i.Op != Add {
-			return d, errors.New("docdb: Create accepts Add indexes only")
+			return d, ErrCreateAcceptsAddIndexesOnly
 		}
 		d.Indexes = append(d.Indexes, indexDef{i.Field, i.Type})
 	}
@@ -144,7 +143,7 @@ func createDefinition(name string, s Schema) (definition, error) {
 func changeDefinition(old *collectionState, change schemaChange) (*collectionState, error) {
 	if change.Create != nil {
 		if old != nil {
-			return nil, errors.New("docdb: collection already exists")
+			return nil, ErrCollectionAlreadyExists
 		}
 		d, err := createDefinition(change.Name, *change.Create)
 		if err != nil {
@@ -153,7 +152,7 @@ func changeDefinition(old *collectionState, change schemaChange) (*collectionSta
 		return makeCollection(d, nil)
 	}
 	if old == nil {
-		return nil, errors.New("docdb: collection not created")
+		return nil, ErrCollectionNotCreated
 	}
 	d := old.definition
 	d.Fields = append([]fieldDef(nil), d.Fields...)
@@ -161,7 +160,7 @@ func changeDefinition(old *collectionState, change schemaChange) (*collectionSta
 	seen := map[string]bool{}
 	for _, f := range change.Fields {
 		if seen[f.Name] || f.Name == Id || !validName(f.Name) {
-			return nil, errors.New("docdb: duplicate or immutable field")
+			return nil, ErrDuplicateOrImmutableField
 		}
 		seen[f.Name] = true
 		pos := -1
@@ -174,37 +173,37 @@ func changeDefinition(old *collectionState, change schemaChange) (*collectionSta
 		switch f.Op {
 		case Add:
 			if pos >= 0 {
-				return nil, errors.New("docdb: field already exists")
+				return nil, ErrFieldAlreadyExists
 			}
 			if f.Required && len(old.rows) > 0 {
-				return nil, errors.New("docdb: cannot add required field with data")
+				return nil, ErrCannotAddRequiredFieldWithData
 			}
 			d.Fields = append(d.Fields, fieldDef{f.Name, f.Type, f.Required, f.Nullable})
 		case Mod:
 			if pos < 0 {
-				return nil, errors.New("docdb: field missing")
+				return nil, ErrFieldMissing
 			}
 			if len(old.rows) > 0 && d.Fields[pos].Type != f.Type {
-				return nil, errors.New("docdb: cannot change type with data")
+				return nil, ErrCannotChangeTypeWithData
 			}
 			d.Fields[pos] = fieldDef{f.Name, f.Type, f.Required, f.Nullable}
 		case Del:
 			if pos < 0 {
-				return nil, errors.New("docdb: field missing")
+				return nil, ErrFieldMissing
 			}
 			for _, idx := range d.Indexes {
 				if idx.Field == f.Name {
-					return nil, errors.New("docdb: remove index before field")
+					return nil, ErrRemoveIndexBeforeField
 				}
 			}
 			d.Fields = append(d.Fields[:pos], d.Fields[pos+1:]...)
 		default:
-			return nil, errors.New("docdb: invalid field operation")
+			return nil, ErrInvalidFieldOperation
 		}
 	}
 	if i := change.Index; i != nil {
 		if i.Field == Id {
-			return nil, errors.New("docdb: immutable _id index")
+			return nil, ErrImmutableIDIndex
 		}
 		pos := -1
 		for n, v := range d.Indexes {
@@ -216,21 +215,21 @@ func changeDefinition(old *collectionState, change schemaChange) (*collectionSta
 		switch i.Op {
 		case Add:
 			if pos >= 0 {
-				return nil, errors.New("docdb: index exists")
+				return nil, ErrIndexExists
 			}
 			d.Indexes = append(d.Indexes, indexDef{i.Field, i.Type})
 		case Mod:
 			if pos < 0 {
-				return nil, errors.New("docdb: index missing")
+				return nil, ErrIndexMissing
 			}
 			d.Indexes[pos] = indexDef{i.Field, i.Type}
 		case Del:
 			if pos < 0 {
-				return nil, errors.New("docdb: index missing")
+				return nil, ErrIndexMissing
 			}
 			d.Indexes = append(d.Indexes[:pos], d.Indexes[pos+1:]...)
 		default:
-			return nil, errors.New("docdb: invalid index operation")
+			return nil, ErrInvalidIndexOperation
 		}
 		idx := &collectionIndexes{fields: make(map[string]*fieldIndex, len(old.indexData.fields)), ids: old.indexData.ids, numbers: old.indexData.numbers, free: old.indexData.free}
 		for field, index := range old.indexData.fields {
@@ -239,7 +238,7 @@ func changeDefinition(old *collectionState, change schemaChange) (*collectionSta
 		delete(idx.fields, i.Field)
 		if i.Op != Del {
 			if old.layout.positions[i.Field] == 0 {
-				return nil, errors.New("docdb: unknown index field")
+				return nil, ErrUnknownIndexField
 			}
 			index := &fieldIndex{kind: i.Type}
 			switch i.Type {
@@ -250,7 +249,7 @@ func changeDefinition(old *collectionState, change schemaChange) (*collectionSta
 			case IndexInvertedRoaring:
 				index.values = map[string]*bitmap{}
 			default:
-				return nil, errors.New("docdb: invalid index type")
+				return nil, ErrInvalidIndexType
 			}
 			single := &collectionState{layout: old.layout, indexData: &collectionIndexes{fields: map[string]*fieldIndex{i.Field: index}}}
 			for id, row := range old.rows {
@@ -259,7 +258,7 @@ func changeDefinition(old *collectionState, change schemaChange) (*collectionSta
 					return nil, err
 				}
 				if has && i.Type == IndexUnique && index.tree.lookup(OpEq, indexKey(value)).count != 0 {
-					return nil, fmt.Errorf("docdb: duplicate unique field %q", i.Field)
+					return nil, withError(ErrDuplicateUniqueField, fmt.Errorf("docdb: duplicate unique field %q", i.Field))
 				}
 				single.indexRow(row, old.indexData.numbers[id], true)
 			}
@@ -288,7 +287,7 @@ func changeDefinition(old *collectionState, change schemaChange) (*collectionSta
 }
 func (c *Collection) schemaWrite(ctx context.Context, change schemaChange) error {
 	if c.tx != nil {
-		return errors.New("docdb: schema management in transaction")
+		return ErrSchemaManagementInTransaction
 	}
 	if err := checkContext(ctx); err != nil {
 		return err
@@ -305,11 +304,11 @@ func (c *Collection) schemaWriteLocked(ctx context.Context, change schemaChange)
 		return err
 	}
 	if db.closed {
-		return errors.New("docdb: closed")
+		return ErrClosed
 	}
 	s := db.data[c.name]
 	if change.Create != nil && s != nil {
-		return errors.New("docdb: collection already exists")
+		return ErrCollectionAlreadyExists
 	}
 	if err := ctx.Err(); err != nil {
 		return err
@@ -340,7 +339,7 @@ func (c *Collection) schemaWriteLocked(ctx context.Context, change schemaChange)
 // Existing fields are not removed or changed.
 func (c *Collection) AutoSchema(ctx context.Context, model any) error {
 	if c.tx != nil {
-		return errors.New("docdb: schema management in transaction")
+		return ErrSchemaManagementInTransaction
 	}
 	if err := checkContext(ctx); err != nil {
 		return err
@@ -350,7 +349,7 @@ func (c *Collection) AutoSchema(ctx context.Context, model any) error {
 		t = t.Elem()
 	}
 	if t == nil || t.Kind() != reflect.Struct {
-		return errors.New("docdb: AutoSchema requires a struct or pointer to struct")
+		return ErrAutoSchemaRequiresAStructOrPointerToStruct
 	}
 	info := metadata(t)
 	if info.err != nil {
@@ -368,7 +367,7 @@ func (c *Collection) AutoSchema(ctx context.Context, model any) error {
 		field := Field{Name: f.name, Type: kind, Nullable: f.pointer || kind == TypeBytes}
 		if field.Name == Id {
 			if kind != TypeString {
-				return errors.New("docdb: _id must be a string")
+				return ErrIDMustBeAString
 			}
 			field.Required, field.Nullable = true, false
 		}
@@ -396,7 +395,7 @@ func (c *Collection) AutoSchema(ctx context.Context, model any) error {
 		}
 		existing := s.layout.fields[pos-1]
 		if existing.Type != f.Type || f.Nullable && !existing.Nullable {
-			return fmt.Errorf("docdb: incompatible existing field %q", f.Name)
+			return withError(ErrIncompatibleExistingField, fmt.Errorf("docdb: incompatible existing field %q", f.Name))
 		}
 	}
 	if len(change.Fields) == 0 {
@@ -409,7 +408,7 @@ func (c *Collection) Create(ctx context.Context, s Schema) error {
 }
 func (c *Collection) Alter(ctx context.Context, fields []Field) error {
 	if len(fields) == 0 {
-		return errors.New("docdb: empty Alter")
+		return ErrEmptyAlter
 	}
 	changes := make([]fieldChange, len(fields))
 	for i, f := range fields {
@@ -433,7 +432,7 @@ func (c *Collection) Indexes(ctx context.Context) ([]Index, error) {
 }
 func checkContext(ctx context.Context) error {
 	if ctx == nil {
-		return fmt.Errorf("docdb: nil context")
+		return ErrNilContext
 	}
 	return ctx.Err()
 }

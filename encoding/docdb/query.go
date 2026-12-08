@@ -3,7 +3,6 @@ package docdb
 import (
 	"bytes"
 	"context"
-	"errors"
 	"fmt"
 	"reflect"
 	"regexp"
@@ -24,7 +23,7 @@ type findOptions struct {
 func normalize(v any) (any, error) { return cloneExpression(v, 0) }
 func cloneExpression(v any, depth int) (any, error) {
 	if depth > 100 {
-		return nil, errors.New("docdb: expression nesting too deep or cyclic")
+		return nil, ErrExpressionNestingTooDeepOrCyclic
 	}
 	if v == nil {
 		return nil, nil
@@ -32,7 +31,7 @@ func cloneExpression(v any, depth int) (any, error) {
 	switch v := v.(type) {
 	case *regexp.Regexp:
 		if v == nil {
-			return nil, errors.New("docdb: nil regular expression")
+			return nil, ErrNilRegularExpression
 		}
 		return v.Copy(), nil
 	case []SelectField:
@@ -44,7 +43,7 @@ func cloneExpression(v any, depth int) (any, error) {
 	switch x.Kind() {
 	case reflect.Map:
 		if x.Type().Key().Kind() != reflect.String {
-			return nil, errors.New("docdb: expression map keys must be strings")
+			return nil, ErrExpressionMapKeysMustBeStrings
 		}
 		out := Map{}
 		iter := x.MapRange()
@@ -84,7 +83,7 @@ func cloneExpression(v any, depth int) (any, error) {
 		if _, ok := number(v); ok {
 			return v, nil
 		}
-		return nil, fmt.Errorf("docdb: unsupported expression type %T", v)
+		return nil, withError(ErrUnsupportedExpressionType, fmt.Errorf("docdb: unsupported expression type %T", v))
 	}
 }
 func compare(a, b any) (int, bool) {
@@ -153,7 +152,7 @@ func lookup(d any, key string) (any, bool, error) {
 	case nil:
 		return nil, false, nil
 	}
-	return nil, false, errors.New("docdb: invalid document view")
+	return nil, false, ErrInvalidDocumentView
 }
 
 type matcher struct {
@@ -167,13 +166,13 @@ func (matcher *matcher) match(d any, q Map) (bool, error) {
 		if k == OpAnd || k == OpOr || k == OpNor {
 			a, ok := v.([]any)
 			if !ok || len(a) == 0 {
-				return false, fmt.Errorf("docdb: %s requires a nonempty array", k)
+				return false, withError(ErrOperatorRequiresNonemptyArray, fmt.Errorf("docdb: %s requires a nonempty array", k))
 			}
 			matched := k == OpAnd
 			for _, item := range a {
 				sub, ok := item.(map[string]any)
 				if !ok {
-					return false, errors.New("docdb: invalid logical filter")
+					return false, ErrInvalidLogicalFilter
 				}
 				m, e := matcher.match(d, sub)
 				if e != nil {
@@ -192,7 +191,7 @@ func (matcher *matcher) match(d any, q Map) (bool, error) {
 			continue
 		}
 		if strings.HasPrefix(k, Op) {
-			return false, fmt.Errorf("docdb: unsupported operator %s", k)
+			return false, withError(ErrUnsupportedOperator, fmt.Errorf("docdb: unsupported operator %s", k))
 		}
 		actual, exists, err := lookup(d, k)
 		if err != nil {
@@ -217,7 +216,7 @@ func (matcher *matcher) match(d any, q Map) (bool, error) {
 			case OpExists:
 				wantExists, ok := want.(bool)
 				if !ok {
-					return false, errors.New("docdb: $exists requires a boolean")
+					return false, ErrOpExistsRequiresABoolean
 				}
 				m = exists == wantExists
 			case OpRegex:
@@ -225,7 +224,7 @@ func (matcher *matcher) match(d any, q Map) (bool, error) {
 				switch pattern := want.(type) {
 				case *regexp.Regexp:
 					if pattern == nil {
-						return false, errors.New("docdb: nil regular expression")
+						return false, ErrNilRegularExpression
 					}
 					re = pattern
 				case string:
@@ -234,7 +233,7 @@ func (matcher *matcher) match(d any, q Map) (bool, error) {
 						var err error
 						re, err = regexp.Compile(pattern)
 						if err != nil {
-							return false, fmt.Errorf("docdb: invalid $regex: %w", err)
+							return false, withError(ErrInvalidRegex, fmt.Errorf("docdb: invalid $regex: %w", err))
 						}
 						if matcher.regexps == nil {
 							matcher.regexps = make(map[string]*regexp.Regexp)
@@ -242,21 +241,21 @@ func (matcher *matcher) match(d any, q Map) (bool, error) {
 						matcher.regexps[pattern] = re
 					}
 				default:
-					return false, errors.New("docdb: $regex requires a string or compiled regular expression")
+					return false, ErrOpRegexRequiresAStringOrCompiledRegularExpression
 				}
 				str, ok := actual.(string)
 				m = exists && ok && re.MatchString(str)
 			case OpType:
 				typ, ok := want.(string)
 				if !ok {
-					return false, errors.New("docdb: $type requires a string")
+					return false, ErrOpTypeRequiresAString
 				}
 				if typ == "null" {
 					m = actual == nil
 				} else {
 					t, ok := scalarTypes[FieldType(typ)]
 					if !ok {
-						return false, fmt.Errorf("docdb: unsupported $type %s", typ)
+						return false, withError(ErrUnsupportedTypeOperator, fmt.Errorf("docdb: unsupported $type %s", typ))
 					}
 					m = reflect.TypeOf(actual) == t
 				}
@@ -264,11 +263,11 @@ func (matcher *matcher) match(d any, q Map) (bool, error) {
 			case OpNot:
 				sub, ok := want.(map[string]any)
 				if !ok || len(sub) == 0 {
-					return false, errors.New("docdb: $not requires an operator object")
+					return false, ErrOpNotRequiresAnOperatorObject
 				}
 				for k := range sub {
 					if !strings.HasPrefix(k, Op) {
-						return false, errors.New("docdb: $not requires an operator object")
+						return false, ErrOpNotRequiresAnOperatorObject
 					}
 				}
 				matched, err := matcher.match(d, Map{k: sub})
@@ -297,7 +296,7 @@ func (matcher *matcher) match(d any, q Map) (bool, error) {
 			case OpIn, OpNin:
 				a, ok := want.([]any)
 				if !ok {
-					return false, fmt.Errorf("docdb: %s requires an array", op)
+					return false, withError(ErrOperatorRequiresArray, fmt.Errorf("docdb: %s requires an array", op))
 				}
 				for _, x := range a {
 					if exists && equal(actual, x) {
@@ -310,7 +309,7 @@ func (matcher *matcher) match(d any, q Map) (bool, error) {
 			default:
 				fn, ok := matcher.operators[op]
 				if !ok {
-					return false, fmt.Errorf("docdb: unsupported operator %s", op)
+					return false, withError(ErrUnsupportedOperator, fmt.Errorf("docdb: unsupported operator %s", op))
 				}
 				if d != nil {
 					valueCopy, err := normalize(actual)
@@ -335,7 +334,7 @@ func (matcher *matcher) match(d any, q Map) (bool, error) {
 
 func filtered(ctx context.Context, c *collectionState, rows rowSet, filter Map, opts findOptions, operators map[string]Operator, useIndex bool) ([]string, error) {
 	if opts.Skip < 0 || opts.Limit < 0 {
-		return nil, errors.New("docdb: negative pagination")
+		return nil, ErrNegativePagination
 	}
 	v, err := normalize(filter)
 	if err != nil {
@@ -430,11 +429,11 @@ func filtered(ctx context.Context, c *collectionState, rows rowSet, filter Map, 
 func countArgument(v any) (int, error) {
 	x, err := exact(v, reflect.TypeOf(int(0)))
 	if err != nil || x == nil {
-		return 0, errors.New("docdb: invalid count")
+		return 0, ErrInvalidCount
 	}
 	n := x.(int)
 	if n < 0 {
-		return 0, errors.New("docdb: negative count")
+		return 0, ErrNegativeCount
 	}
 	return n, nil
 }
@@ -454,7 +453,7 @@ func findQuery(filter Map) (Map, findOptions, error) {
 		var ok bool
 		opts.Projection, ok = value.([]SelectField)
 		if !ok || len(opts.Projection) == 0 {
-			return nil, opts, errors.New("docdb: $select requires a nonempty []SelectField")
+			return nil, opts, ErrOpSelectRequiresANonemptySliceSelectField
 		}
 	}
 	delete(q, OpSelect)
@@ -463,7 +462,7 @@ func findQuery(filter Map) (Map, findOptions, error) {
 		var ok bool
 		opts.Group, ok = value.([]string)
 		if !ok || len(opts.Group) == 0 {
-			return nil, opts, errors.New("docdb: $group requires a nonempty []string")
+			return nil, opts, ErrOpGroupRequiresANonemptySliceString
 		}
 	}
 	delete(q, OpGroup)
@@ -471,7 +470,7 @@ func findQuery(filter Map) (Map, findOptions, error) {
 		if value, ok := q[key]; ok {
 			n, err := countArgument(value)
 			if err != nil {
-				return nil, opts, fmt.Errorf("docdb: invalid %s", key)
+				return nil, opts, withError(ErrInvalidOption, fmt.Errorf("docdb: invalid %s", key))
 			}
 			if key == OpSkip {
 				opts.Skip = int(n)
@@ -484,11 +483,11 @@ func findQuery(filter Map) (Map, findOptions, error) {
 	if value, ok := q[OpSort]; ok {
 		fields, ok := value.([]SortField)
 		if !ok || len(fields) == 0 {
-			return nil, opts, errors.New("docdb: $sort requires a nonempty []SortField")
+			return nil, opts, ErrOpSortRequiresANonemptySliceSortField
 		}
 		for _, f := range fields {
 			if !validName(f.Field) {
-				return nil, opts, errors.New("docdb: invalid sort field")
+				return nil, opts, ErrInvalidSortField
 			}
 			opts.Sort = append(opts.Sort, f)
 		}

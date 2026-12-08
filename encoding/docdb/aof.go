@@ -2,7 +2,6 @@ package docdb
 
 import (
 	"context"
-	"errors"
 	"sort"
 )
 
@@ -73,11 +72,11 @@ func (db *DB) commitPending(ctx context.Context, pending map[string]map[string][
 func (db *DB) replayBatch(batch aofBatch) error {
 	if batch.Schema != nil {
 		if len(batch.Operations) != 0 {
-			return errors.New("docdb: mixed schema and data batch")
+			return ErrMixedSchemaAndDataBatch
 		}
 		ch := *batch.Schema
 		if ch.Create == nil && len(ch.Fields) == 0 && ch.Index == nil || ch.Create != nil && (len(ch.Fields) != 0 || ch.Index != nil) || len(ch.Fields) > 0 && ch.Index != nil {
-			return errors.New("docdb: invalid schema log")
+			return ErrInvalidSchemaLog
 		}
 		s, err := changeDefinition(db.data[ch.Name], ch)
 		if err != nil {
@@ -90,29 +89,29 @@ func (db *DB) replayBatch(batch aofBatch) error {
 	for _, op := range batch.Operations {
 		c := db.data[op.Collection]
 		if c == nil || !validID(op.ID) {
-			return errors.New("docdb: unknown log collection or ID")
+			return ErrUnknownLogCollectionOrID
 		}
 		if pending[op.Collection] == nil {
 			pending[op.Collection] = map[string][]byte{}
 		}
 		if _, has := pending[op.Collection][op.ID]; has {
-			return errors.New("docdb: duplicate log operation")
+			return ErrDuplicateLogOperation
 		}
 		old := c.rows[op.ID]
 		if op.Delete {
 			if op.Insert || op.Row != nil || old == nil {
-				return errors.New("docdb: invalid log delete")
+				return ErrInvalidLogDelete
 			}
 		} else {
 			if op.Row == nil || op.Insert != (old == nil) {
-				return errors.New("docdb: invalid log row operation")
+				return ErrInvalidLogRowOperation
 			}
 			if err := c.layout.validate(op.Row); err != nil {
 				return err
 			}
 			v, _, err := c.layout.value(op.Row, c.layout.positions[Id]-1)
 			if err != nil || v != op.ID {
-				return errors.New("docdb: log row ID mismatch")
+				return ErrLogRowIDMismatch
 			}
 		}
 		pending[op.Collection][op.ID] = op.Row

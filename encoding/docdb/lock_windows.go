@@ -15,12 +15,12 @@ func lockDatabase(f *os.File) error {
 		return err
 	}
 	if info.NumberOfLinks > 1 {
-		return fmt.Errorf("docdb: hard-linked database files are unsupported")
+		return ErrHardLinkedDatabaseFilesUnsupported
 	}
 	var overlapped syscall.Overlapped
 	r, _, err := lockFileEx.Call(f.Fd(), 3, 0, 0xffffffff, 0xffffffff, uintptr(unsafe.Pointer(&overlapped)))
 	if r == 0 {
-		return fmt.Errorf("docdb: lock database: %w", err)
+		return withError(ErrLockDatabase, fmt.Errorf("docdb: lock database: %w", err))
 	}
 	return nil
 }

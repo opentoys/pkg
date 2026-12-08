@@ -6,7 +6,6 @@ import (
 	"crypto/rand"
 	"encoding/binary"
 	"encoding/hex"
-	"errors"
 	"fmt"
 	"hash/crc32"
 	"io"
@@ -78,7 +77,7 @@ func (db *DB) loadSnapshot(s *snapshot) error {
 	next := state{}
 	for _, v := range s.Collections {
 		if next[v.Definition.Name] != nil || v.Rows == nil {
-			return errors.New("docdb: invalid snapshot")
+			return ErrInvalidSnapshot
 		}
 		c, err := makeCollection(v.Definition, v.Rows)
 		if err != nil {
@@ -94,7 +93,7 @@ func Open(path string, opts ...Option) (*DB, error) {
 	db := &DB{path: path, data: state{}, threshold: 0.5}
 	for _, opt := range opts {
 		if opt == nil {
-			return nil, errors.New("docdb: nil option")
+			return nil, ErrNilOption
 		}
 		opt(db)
 	}
@@ -102,7 +101,7 @@ func Open(path string, opts ...Option) (*DB, error) {
 		return nil, db.codecErr
 	}
 	if !(db.threshold > 0 && db.threshold < 1) {
-		return nil, errors.New("docdb: threshold must be in (0, 1)")
+		return nil, ErrThresholdMustBeIn01
 	}
 	absolute, err := filepath.Abs(path)
 	if err != nil {
@@ -135,7 +134,7 @@ func Open(path string, opts ...Option) (*DB, error) {
 	}
 	if !os.SameFile(current, opened) {
 		f.Close()
-		return nil, errors.New("docdb: database file changed while opening")
+		return nil, ErrDatabaseFileChangedWhileOpening
 	}
 	db.file = f
 	if err = db.replay(); err != nil {
@@ -161,13 +160,13 @@ func (db *DB) replay() error {
 		}
 		magicBytes := min(n, len(recordMagic))
 		if string(h[:magicBytes]) != string(recordMagic[:magicBytes]) {
-			return fmt.Errorf("docdb: corrupt header at %d", off)
+			return withError(ErrCorruptHeader, fmt.Errorf("docdb: corrupt header at %d", off))
 		}
 		if n < headerSize {
 			return db.truncate(off)
 		}
 		if crc32.ChecksumIEEE(h[:16]) != binary.BigEndian.Uint32(h[16:]) {
-			return fmt.Errorf("docdb: corrupt header at %d", off)
+			return withError(ErrCorruptHeader, fmt.Errorf("docdb: corrupt header at %d", off))
 		}
 		length := binary.BigEndian.Uint64(h[4:12])
 		if length > uint64(size-off-headerSize) {
@@ -178,11 +177,11 @@ func (db *DB) replay() error {
 			return err
 		}
 		if crc32.ChecksumIEEE(payload) != binary.BigEndian.Uint32(h[12:16]) {
-			return fmt.Errorf("docdb: corrupt record at %d", off)
+			return withError(ErrCorruptRecord, fmt.Errorf("docdb: corrupt record at %d", off))
 		}
 		record, err := db.decodeRecord(payload)
 		if err != nil {
-			return fmt.Errorf("docdb: invalid codec record at %d: %w", off, err)
+			return withError(ErrInvalidCodecRecord, fmt.Errorf("docdb: invalid codec record at %d: %w", off, err))
 		}
 		if record.Snapshot != nil {
 			if err = db.loadSnapshot(record.Snapshot); err != nil {
@@ -236,10 +235,10 @@ func (db *DB) measureLive() error {
 
 func (db *DB) check() error {
 	if db.closed {
-		return errors.New("docdb: closed")
+		return ErrClosed
 	}
 	if db.failed {
-		return errors.New("docdb: write failed; reopen database")
+		return ErrWriteFailedReopenDatabase
 	}
 	return nil
 }
@@ -251,7 +250,7 @@ func (tx *Tx) Collection(name string) *Collection { return &Collection{tx: tx, n
 // Begin starts an exclusive transaction. The caller must commit or roll it back.
 func (db *DB) Begin(ctx context.Context) (*Tx, error) {
 	if ctx == nil {
-		return nil, errors.New("docdb: nil context")
+		return nil, ErrNilContext
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -271,10 +270,10 @@ func (db *DB) Begin(ctx context.Context) (*Tx, error) {
 // Commit persists all transaction changes and releases the database lock.
 func (tx *Tx) Commit() error {
 	if tx == nil || !tx.active {
-		return errors.New("docdb: transaction closed")
+		return ErrTransactionClosed
 	}
 	if tx.managed {
-		return errors.New("docdb: transaction is managed by callback")
+		return ErrTransactionIsManagedByCallback
 	}
 	defer tx.finish()
 	if err := tx.ctx.Err(); err != nil {
@@ -290,10 +289,10 @@ func (tx *Tx) Commit() error {
 // Rollback discards transaction changes and releases the database lock.
 func (tx *Tx) Rollback() error {
 	if tx == nil || !tx.active {
-		return errors.New("docdb: transaction closed")
+		return ErrTransactionClosed
 	}
 	if tx.managed {
-		return errors.New("docdb: transaction is managed by callback")
+		return ErrTransactionIsManagedByCallback
 	}
 	tx.finish()
 	return nil
@@ -307,7 +306,7 @@ func (tx *Tx) finish() {
 
 func (db *DB) Transaction(ctx context.Context, fn func(*Tx) error) error {
 	if fn == nil {
-		return errors.New("docdb: nil callback")
+		return ErrNilCallback
 	}
 	tx, err := db.Begin(ctx)
 	if err != nil {

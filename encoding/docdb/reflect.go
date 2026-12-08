@@ -2,7 +2,6 @@ package docdb
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"reflect"
 	"strings"
@@ -47,7 +46,7 @@ func metadata(t reflect.Type) *structInfo {
 				continue
 			}
 			if tag == "" || strings.Contains(tag, ",") {
-				info.err = fmt.Errorf("docdb: invalid tag on %s", f.Name)
+				info.err = withError(ErrInvalidTag, fmt.Errorf("docdb: invalid tag on %s", f.Name))
 				break
 			}
 			name = tag
@@ -58,7 +57,7 @@ func metadata(t reflect.Type) *structInfo {
 			typ = typ.Elem()
 		}
 		if !validName(name) || seen[name] || !supported(typ) {
-			info.err = fmt.Errorf("docdb: invalid, duplicate or unsupported field %s", name)
+			info.err = withError(ErrInvalidDuplicateOrUnsupportedField, fmt.Errorf("docdb: invalid, duplicate or unsupported field %s", name))
 			break
 		}
 		seen[name] = true
@@ -84,7 +83,7 @@ func (c *collectionState) mapping(t reflect.Type) *mapping {
 		for _, f := range info.fields {
 			pos := c.layout.positions[f.name]
 			if pos == 0 {
-				m.err = fmt.Errorf("docdb: unknown field %q", f.name)
+				m.err = withError(ErrUnknownField, fmt.Errorf("docdb: unknown field %q", f.name))
 				break
 			}
 			m.positions = append(m.positions, pos-1)
@@ -95,23 +94,23 @@ func (c *collectionState) mapping(t reflect.Type) *mapping {
 }
 func (c *collectionState) input(value any) (Map, error) {
 	if value == nil {
-		return nil, errors.New("docdb: nil document")
+		return nil, ErrNilDocument
 	}
 	if d, ok := value.(Map); ok {
 		if d == nil {
-			return nil, errors.New("docdb: nil document")
+			return nil, ErrNilDocument
 		}
 		return d, nil
 	}
 	x := reflect.ValueOf(value)
 	if x.Kind() == reflect.Pointer {
 		if x.IsNil() {
-			return nil, errors.New("docdb: nil document")
+			return nil, ErrNilDocument
 		}
 		x = x.Elem()
 	}
 	if x.Kind() != reflect.Struct {
-		return nil, errors.New("docdb: document must be Map or struct")
+		return nil, ErrDocumentMustBeMapOrStruct
 	}
 	m := c.mapping(x.Type())
 	if m.err != nil {
@@ -159,7 +158,7 @@ func (q *Query) Find(ctx context.Context, dest any) error {
 	}
 	target := reflect.ValueOf(dest)
 	if !target.IsValid() || target.Kind() != reflect.Pointer || target.IsNil() {
-		return errors.New("docdb: Find requires a non-nil pointer")
+		return ErrFindRequiresANonNilPointer
 	}
 	value := target.Elem()
 	if supported(value.Type()) {
@@ -177,7 +176,7 @@ func (q *Query) Find(ctx context.Context, dest any) error {
 		return nil
 	}
 	if value.Kind() != reflect.Slice {
-		return errors.New("docdb: Find requires a pointer to a slice, struct, Map or scalar")
+		return ErrFindRequiresAPointerToASliceStructMapOrScalar
 	}
 	slice := target.Elem()
 	elem := slice.Type().Elem()
@@ -189,7 +188,7 @@ func (q *Query) Find(ctx context.Context, dest any) error {
 	}
 	isMap := elem == mapType
 	if !isMap && t.Kind() != reflect.Struct {
-		return errors.New("docdb: Find requires []struct, []*struct or []Map")
+		return ErrFindRequiresSliceStructSlicePointerStructOrSliceMap
 	}
 	filter, opts, err := findQuery(q.filter)
 	if err != nil {
@@ -228,7 +227,7 @@ func (q *Query) Find(ctx context.Context, dest any) error {
 			}
 			v, err = exact(v, f.typ)
 			if err != nil {
-				return fmt.Errorf("docdb: decode field %q: %w", f.name, err)
+				return withError(ErrDecodeField, fmt.Errorf("docdb: decode field %q: %w", f.name, err))
 			}
 			dst := out.Field(f.index)
 			if f.pointer {
@@ -256,7 +255,7 @@ func (q *Query) scanScalar(ctx context.Context, target reflect.Value) error {
 		return err
 	}
 	if !opts.HasSelect || len(opts.Projection) != 1 {
-		return errors.New("docdb: scalar result requires exactly one selected field")
+		return ErrScalarResultRequiresExactlyOneSelectedField
 	}
 	docs, err := q.documents(ctx, filter, opts)
 	if err != nil {
@@ -273,14 +272,11 @@ func (q *Query) scanScalar(ctx context.Context, target reflect.Value) error {
 	}
 	value, err = exact(value, target.Type())
 	if err != nil {
-		return fmt.Errorf("docdb: decode field %q: %w", name, err)
+		return withError(ErrDecodeField, fmt.Errorf("docdb: decode field %q: %w", name, err))
 	}
 	target.Set(reflect.ValueOf(value))
 	return nil
 }
-
-// ErrNotFound indicates that One found no matching document.
-var ErrNotFound = errors.New("docdb: document not found")
 
 // One writes at most one query result to a destination supported by Find.
 func (q *Query) One(ctx context.Context, dest any) error { return q.Limit(1).Find(ctx, dest) }
@@ -292,7 +288,7 @@ func (q *Query) Pluck(ctx context.Context, field string, dest any) error {
 	}
 	target := reflect.ValueOf(dest)
 	if !target.IsValid() || target.Kind() != reflect.Pointer || target.IsNil() || target.Elem().Kind() != reflect.Slice {
-		return errors.New("docdb: Pluck requires a non-nil pointer to a slice")
+		return ErrPluckRequiresANonNilPointerToASlice
 	}
 	elem := target.Elem().Type().Elem()
 	typ := elem
@@ -300,7 +296,7 @@ func (q *Query) Pluck(ctx context.Context, field string, dest any) error {
 		typ = typ.Elem()
 	}
 	if !supported(typ) && typ != reflect.TypeOf((*any)(nil)).Elem() {
-		return errors.New("docdb: unsupported Pluck element type")
+		return ErrUnsupportedPluckElementType
 	}
 	filter := make(Map, len(q.filter)+1)
 	for k, v := range q.filter {
@@ -348,7 +344,7 @@ func (q *Query) Pluck(ctx context.Context, field string, dest any) error {
 			}
 		}
 		if !found {
-			return fmt.Errorf("docdb: unknown output field %q", field)
+			return withError(ErrUnknownOutputField, fmt.Errorf("docdb: unknown output field %q", field))
 		}
 	}
 	result := reflect.MakeSlice(target.Elem().Type(), 0, len(docs))
@@ -362,7 +358,7 @@ func (q *Query) Pluck(ctx context.Context, field string, dest any) error {
 			if typ.Kind() != reflect.Interface {
 				v, err = exact(v, typ)
 				if err != nil {
-					return fmt.Errorf("docdb: decode field %q: %w", field, err)
+					return withError(ErrDecodeField, fmt.Errorf("docdb: decode field %q: %w", field, err))
 				}
 			}
 			if elem.Kind() == reflect.Pointer {

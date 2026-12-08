@@ -3,7 +3,6 @@ package docdb
 import (
 	"encoding/binary"
 	"encoding/json"
-	"errors"
 	"sort"
 )
 
@@ -16,7 +15,7 @@ func recordEncode(record codecRecord) ([]byte, error) {
 	if record.Batch != nil {
 		if record.Batch.Schema != nil {
 			if len(record.Batch.Operations) != 0 {
-				return nil, errors.New("docdb: mixed schema and data batch")
+				return nil, ErrMixedSchemaAndDataBatch
 			}
 			data, err := json.Marshal(record.Batch.Schema)
 			if err != nil {
@@ -46,7 +45,7 @@ func recordEncode(record codecRecord) ([]byte, error) {
 		return out, nil
 	}
 	if record.Snapshot == nil {
-		return nil, errors.New("docdb: invalid record")
+		return nil, ErrInvalidRecord
 	}
 	out = binary.AppendUvarint([]byte{3}, uint64(len(record.Snapshot.Collections)))
 	for _, c := range record.Snapshot.Collections {
@@ -80,7 +79,7 @@ func (r *recordReader) number() uint64 {
 	}
 	n, size := binary.Uvarint(r.data)
 	if size <= 0 {
-		r.err = errors.New("docdb: invalid record length")
+		r.err = ErrInvalidRecordLength
 		return 0
 	}
 	r.data = r.data[size:]
@@ -92,7 +91,7 @@ func (r *recordReader) bytes() []byte {
 		return nil
 	}
 	if n > uint64(len(r.data)) {
-		r.err = errors.New("docdb: short record")
+		r.err = ErrShortRecord
 		return nil
 	}
 	b := r.data[:int(n)]
@@ -102,7 +101,7 @@ func (r *recordReader) bytes() []byte {
 func (r *recordReader) count() int {
 	n := r.number()
 	if n > uint64(len(r.data)) {
-		r.err = errors.New("docdb: invalid record count")
+		r.err = ErrInvalidRecordCount
 		return 0
 	}
 	return int(n)
@@ -110,7 +109,7 @@ func (r *recordReader) count() int {
 func recordDecode(data []byte) (codecRecord, error) {
 	var record codecRecord
 	if len(data) == 0 {
-		return record, errors.New("docdb: empty record")
+		return record, ErrEmptyRecord
 	}
 	kind := data[0]
 	r := recordReader{data: data[1:]}
@@ -126,13 +125,13 @@ func recordDecode(data []byte) (codecRecord, error) {
 		for i := 0; i < count && r.err == nil; i++ {
 			op := aofOperation{Collection: string(r.bytes()), ID: string(r.bytes())}
 			if len(r.data) == 0 {
-				r.err = errors.New("docdb: missing operation flags")
+				r.err = ErrMissingOperationFlags
 				break
 			}
 			flags := r.data[0]
 			r.data = r.data[1:]
 			if flags&^7 != 0 {
-				r.err = errors.New("docdb: invalid operation flags")
+				r.err = ErrInvalidOperationFlags
 				break
 			}
 			op.Insert, op.Delete = flags&1 != 0, flags&2 != 0
@@ -155,7 +154,7 @@ func recordDecode(data []byte) (codecRecord, error) {
 				id := string(r.bytes())
 				row := append([]byte{}, r.bytes()...)
 				if _, ok := c.Rows[id]; ok {
-					r.err = errors.New("docdb: duplicate snapshot ID")
+					r.err = ErrDuplicateSnapshotID
 					break
 				}
 				c.Rows[id] = row
@@ -163,13 +162,13 @@ func recordDecode(data []byte) (codecRecord, error) {
 			record.Snapshot.Collections = append(record.Snapshot.Collections, c)
 		}
 	default:
-		return record, errors.New("docdb: invalid record type")
+		return record, ErrInvalidRecordType
 	}
 	if r.err != nil {
 		return record, r.err
 	}
 	if len(r.data) != 0 {
-		return record, errors.New("docdb: trailing record data")
+		return record, ErrTrailingRecordData
 	}
 	return record, nil
 }

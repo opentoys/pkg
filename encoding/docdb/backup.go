@@ -2,7 +2,6 @@ package docdb
 
 import (
 	"context"
-	"errors"
 	"io"
 	"os"
 )
@@ -15,7 +14,7 @@ func (db *DB) Buckup(ctx context.Context, w io.Writer) error {
 		return err
 	}
 	if w == nil {
-		return errors.New("docdb: nil backup writer")
+		return ErrNilBackupWriter
 	}
 	db.mu.Lock()
 	defer db.mu.Unlock()
@@ -23,11 +22,11 @@ func (db *DB) Buckup(ctx context.Context, w io.Writer) error {
 		return err
 	}
 	if db.closed {
-		return errors.New("docdb: closed")
+		return ErrClosed
 	}
 	if f, ok := w.(*os.File); ok {
 		if f == nil {
-			return errors.New("docdb: nil backup writer")
+			return ErrNilBackupWriter
 		}
 		src, err := db.file.Stat()
 		if err != nil {
@@ -38,7 +37,7 @@ func (db *DB) Buckup(ctx context.Context, w io.Writer) error {
 			return err
 		}
 		if os.SameFile(src, dst) {
-			return errors.New("docdb: backup destination is the database file")
+			return ErrBackupDestinationIsTheDatabaseFile
 		}
 	}
 	_, err := db.writeBackup(ctx, w)
