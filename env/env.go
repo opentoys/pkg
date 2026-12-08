@@ -7,9 +7,9 @@ import (
 
 func Load(fn func(k, v string), files ...string) error {
 	for _, file := range files {
-		buf, err := os.ReadFile(file)
-		if err != nil {
-			return err
+		buf, _ := os.ReadFile(file)
+		if len(buf) == 0 {
+			continue
 		}
 		Parse(buf, fn)
 	}

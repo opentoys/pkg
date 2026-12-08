@@ -23,7 +23,7 @@ func TestParseHashInValue(t *testing.T) {
 func TestLoadEnv(t *testing.T) {
 	var config struct {
 		Password  string
-		Value     string `env:"other,asd1111"`
+		Value     string `env:",asd1111"`
 		OtherWill int
 	}
 	e := Decode([]byte("PASSWORD=abc#123\nOTHER_WILL=123 # comment\n"), &config)
