@@ -276,7 +276,7 @@ err = db.Compact() // 写入当前 Schema、行和索引定义，再原子替换
 
 ### 备份与恢复
 
-`Buckup` 将已提交的集合定义、索引定义和行写入 `io.Writer`，使用与 `Compact` 相同的快照格式；历史日志和未提交事务不会写入备份。
+`Buckup` 将已提交的集合定义、索引定义和行写入 `io.Writer`；`Compact` 复用相同的写入路径。输出先包含一条集合定义快照，再分批写入数据记录，历史日志和未提交事务不会写入备份。每批最多 10,000 行，按约 1 MiB 的数据量提前切分；单行超过该大小时单独写入。Codec 按记录调用，额外编码内存随批次大小增长，但集合定义和单条大记录仍可能超过这个限制。
 
 ```go
 func backupDB(ctx context.Context, db *docdb.DB, path string) (err error) {
@@ -290,7 +290,7 @@ func backupDB(ctx context.Context, db *docdb.DB, path string) (err error) {
 }
 
 err = backupDB(ctx, db, "backup.db")
-if err != nil { return err } // 失败或取消时丢弃不完整备份后重试
+if err != nil { return err } // 必须丢弃不完整备份，不要交给 Open
 
 // 备份采用源数据库配置的 Codec；恢复时提供对应的 WithCodec。
 restored, err := docdb.Open("backup.db", docdb.WithCodec("zip", docdb.GzipCodec{}))
@@ -300,7 +300,9 @@ var rows []docdb.Map
 err = restored.Collection("users").Filter(nil).Find(ctx, &rows)
 ```
 
-恢复时会根据快照定义重建索引。不要使用当前打开的数据库文件作为备份目标。`Buckup` 在序列化和写入 writer 期间独占锁；writer 不得回调同一数据库，事务回调内也不能备份，否则会死锁。序列化占用随快照大小增长的额外内存，取消不能中断正在执行的 Codec 或 Write。
+只有 `Buckup` 成功返回且目标已成功同步和关闭，才能将其作为备份使用。中途失败的文件可能含有完整的前几批记录，而 `Open` 可能将其当作可恢复文件打开；它不代表完整备份。压实使用临时文件，全部批次写入并同步后才替换原文件。
+
+恢复时会根据快照定义重建索引。不要使用当前打开的数据库文件作为备份目标。`Buckup` 在序列化和写入 writer 期间独占锁；writer 不得回调同一数据库，事务回调内也不能备份，否则会死锁。编码和 Codec 的额外内存主要受批次大小影响，取消不能中断正在执行的 Codec 或 Write。
 
 ## 验证
 

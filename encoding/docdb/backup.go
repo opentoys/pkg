@@ -45,19 +45,71 @@ func (db *DB) Buckup(ctx context.Context, w io.Writer) error {
 	return err
 }
 
-// writeBackup requires the database lock to be held by the caller.
-func (db *DB) writeBackup(ctx context.Context, w io.Writer) (int, error) {
+const (
+	backupBatchRows  = 10000
+	backupBatchBytes = 1 << 20
+)
+
+// writeBackup requires a stable database state, protected by the caller.
+func (db *DB) writeBackup(ctx context.Context, w io.Writer) (int64, error) {
 	if err := ctx.Err(); err != nil {
 		return 0, err
 	}
-	data, err := db.customRecord(codecRecord{Snapshot: db.snapshot()})
-	if err != nil {
+	current := db.snapshot()
+	definitions := &snapshot{Collections: make([]snapshotCollection, len(current.Collections))}
+	for i, c := range current.Collections {
+		definitions.Collections[i] = snapshotCollection{Definition: c.Definition, Rows: map[string][]byte{}}
+	}
+	var written int64
+	write := func(record codecRecord) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		data, err := db.customRecord(record)
+		if err != nil {
+			return err
+		}
+		if err := writeSnapshot(ctx, w, data); err != nil {
+			return err
+		}
+		written += int64(len(data))
+		return nil
+	}
+	if err := write(codecRecord{Snapshot: definitions}); err != nil {
 		return 0, err
 	}
-	if err := writeSnapshot(ctx, w, data); err != nil {
+	batch := aofBatch{}
+	var batchBytes int64
+	flush := func() error {
+		if len(batch.Operations) == 0 {
+			return nil
+		}
+		if err := write(codecRecord{Batch: &batch}); err != nil {
+			return err
+		}
+		batch.Operations = nil
+		batchBytes = 0
+		return nil
+	}
+	for _, c := range current.Collections {
+		for id, row := range c.Rows {
+			if err := ctx.Err(); err != nil {
+				return 0, err
+			}
+			size := int64(len(c.Definition.Name)) + int64(len(id)) + int64(len(row)) + 32
+			if len(batch.Operations) > 0 && (len(batch.Operations) >= backupBatchRows || batchBytes+size > backupBatchBytes) {
+				if err := flush(); err != nil {
+					return 0, err
+				}
+			}
+			batch.Operations = append(batch.Operations, aofOperation{Collection: c.Definition.Name, ID: id, Row: row, Insert: true})
+			batchBytes += size
+		}
+	}
+	if err := flush(); err != nil {
 		return 0, err
 	}
-	return len(data), nil
+	return written, nil
 }
 
 func writeSnapshot(ctx context.Context, w io.Writer, data []byte) error {

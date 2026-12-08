@@ -3,7 +3,9 @@ package docdb
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -38,9 +40,14 @@ func TestBuckupRestore(t *testing.T) {
 			must(t, db.Compact())
 			compacted, err := os.ReadFile(db.path)
 			must(t, err)
-			if !bytes.Equal(out.Bytes(), compacted) {
-				t.Fatal("backup and compact snapshots differ")
+			compactPath := filepath.Join(t.TempDir(), "compact.db")
+			must(t, os.WriteFile(compactPath, compacted, 0600))
+			compactDB, err := Open(compactPath, tc.opts...)
+			must(t, err)
+			if got := find(t, compactDB.Collection("items"), nil); !reflect.DeepEqual(got, []Map{{Id: "a", "n": 2}}) {
+				t.Fatal(got)
 			}
+			must(t, compactDB.Close())
 			_, err = c.Update(ctx, Map{Id: "a"}, Map{"n": 3})
 			must(t, err)
 			path := filepath.Join(t.TempDir(), "backup.db")
@@ -142,5 +149,128 @@ func TestBuckupCancelDuringChunkedWrite(t *testing.T) {
 	}))
 	if !errors.Is(err, context.Canceled) || calls != 1 {
 		t.Fatal(err, calls)
+	}
+}
+
+func TestBuckupBatches(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		opts []Option
+	}{
+		{"plain", nil}, {"gzip", []Option{WithCodec("gzip", GzipCodec{})}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := openTest(t, tc.opts...)
+			c := createTest(t, db, Field{Name: "data", Type: TypeBytes})
+			docs := make([]any, backupBatchRows+1)
+			for i := range docs {
+				docs[i] = Map{Id: fmt.Sprintf("id-%05d", i), "data": []byte("value")}
+			}
+			must(t, c.Insert(ctx, docs))
+			must(t, c.Insert(ctx, Map{Id: "large", "data": bytes.Repeat([]byte("x"), backupBatchBytes+1)}))
+			var out bytes.Buffer
+			must(t, db.Buckup(ctx, &out))
+			reader := bytes.NewReader(out.Bytes())
+			records, rows := 0, 0
+			for reader.Len() > 0 {
+				var header [headerSize]byte
+				_, err := io.ReadFull(reader, header[:])
+				must(t, err)
+				n := binary.BigEndian.Uint64(header[4:12])
+				if n > uint64(reader.Len()) {
+					t.Fatal("invalid record length", n)
+				}
+				payload := make([]byte, int(n))
+				_, err = io.ReadFull(reader, payload)
+				must(t, err)
+				record, err := db.decodeRecord(payload)
+				must(t, err)
+				if records == 0 {
+					if record.Snapshot == nil || len(record.Snapshot.Collections) != 1 || len(record.Snapshot.Collections[0].Rows) != 0 {
+						t.Fatal("invalid definitions record")
+					}
+				} else {
+					if record.Batch == nil || len(record.Batch.Operations) == 0 || len(record.Batch.Operations) > backupBatchRows {
+						t.Fatal("invalid batch")
+					}
+					var size int64
+					for _, op := range record.Batch.Operations {
+						size += int64(len(op.Collection) + len(op.ID) + len(op.Row) + 32)
+						if !op.Insert || op.Delete {
+							t.Fatal("invalid insert")
+						}
+					}
+					if size > backupBatchBytes && len(record.Batch.Operations) != 1 {
+						t.Fatal("oversized batch", size)
+					}
+					rows += len(record.Batch.Operations)
+				}
+				records++
+			}
+			if records < 3 || rows != len(docs)+1 {
+				t.Fatal(records, rows)
+			}
+			path := filepath.Join(t.TempDir(), "backup.db")
+			must(t, os.WriteFile(path, out.Bytes(), 0600))
+			restored, err := Open(path, tc.opts...)
+			must(t, err)
+			defer restored.Close()
+			var count int
+			must(t, restored.Collection("items").Filter(Map{OpSelect: []SelectField{{Field: "*", Op: OpCount}}}).Find(ctx, &count))
+			if count != len(docs)+1 {
+				t.Fatal(count)
+			}
+			var large Map
+			must(t, restored.Collection("items").Filter(Map{Id: "large"}).One(ctx, &large))
+			if !bytes.Equal(large["data"].([]byte), bytes.Repeat([]byte("x"), backupBatchBytes+1)) {
+				t.Fatal("large row mismatch")
+			}
+		})
+	}
+}
+
+type failBackupCodec struct{ remaining int }
+
+func (c *failBackupCodec) Encode(data []byte) ([]byte, error) {
+	if c.remaining == 0 {
+		return nil, errors.New("codec failure")
+	}
+	if c.remaining > 0 {
+		c.remaining--
+	}
+	return data, nil
+}
+func (*failBackupCodec) Decode(data []byte) ([]byte, error) { return data, nil }
+
+func TestBuckupLaterCodecFailurePreservesDatabase(t *testing.T) {
+	codec := &failBackupCodec{remaining: -1}
+	db := openTest(t, WithCodec("test", codec))
+	c := createTest(t, db, Field{Name: "n", Type: TypeInt})
+	must(t, c.Insert(ctx, Map{Id: "a", "n": 1}))
+	before, err := os.ReadFile(db.path)
+	must(t, err)
+	codec.remaining = 1
+	var out bytes.Buffer
+	reject(t, db.Buckup(ctx, &out))
+	if out.Len() == 0 {
+		t.Fatal("expected definitions record before failure")
+	}
+	codec.remaining = 1
+	reject(t, db.Compact())
+	after, err := os.ReadFile(db.path)
+	must(t, err)
+	if !bytes.Equal(before, after) {
+		t.Fatal("failed compact changed database file")
+	}
+	codec.remaining = -1
+	if got := find(t, c, nil); !reflect.DeepEqual(got, []Map{{Id: "a", "n": 1}}) {
+		t.Fatal(got)
+	}
+	must(t, db.Close())
+	reopened, err := Open(db.path, WithCodec("test", codec))
+	must(t, err)
+	defer reopened.Close()
+	if got := find(t, reopened.Collection("items"), nil); !reflect.DeepEqual(got, []Map{{Id: "a", "n": 1}}) {
+		t.Fatal(got)
 	}
 }

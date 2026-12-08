@@ -223,11 +223,11 @@ func (db *DB) measureLive() error {
 		db.live = 0
 		return nil
 	}
-	b, err := (&DB{}).customRecord(codecRecord{Snapshot: db.snapshot()})
+	live, err := (&DB{data: db.data}).writeBackup(context.Background(), io.Discard)
 	if err != nil {
 		return err
 	}
-	db.live = int64(len(b))
+	db.live = live
 	if db.live > db.total {
 		db.live = db.total
 	}
@@ -358,7 +358,7 @@ func (db *DB) compact() error {
 		f.Close()
 		return err
 	}
-	var size int
+	var size int64
 	if err = f.Chmod(0600); err == nil {
 		size, err = db.writeBackup(context.Background(), f)
 	}
@@ -375,7 +375,7 @@ func (db *DB) compact() error {
 	}
 	old := db.file
 	db.file = f
-	db.total = int64(size)
+	db.total = size
 	db.live = db.total
 	if err = old.Close(); err != nil {
 		db.failed = true
