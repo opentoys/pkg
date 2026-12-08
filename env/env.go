@@ -5,19 +5,19 @@ import (
 	"strings"
 )
 
-func LoadEnv(files []string, fn func(k, v string)) error {
+func Load(fn func(k, v string), files ...string) error {
 	for _, file := range files {
 		buf, err := os.ReadFile(file)
 		if err != nil {
 			return err
 		}
-		ParseEnv(buf, fn)
+		Parse(buf, fn)
 	}
 	return nil
 }
 
 // ParseEnv 读取指定路径的 env 文件，返回 map[string]string
-func ParseEnv(content []byte, fn func(k, v string)) {
+func Parse(content []byte, fn func(k, v string)) {
 	lines := strings.Split(string(content), "\n")
 
 	for _, line := range lines {
