@@ -31,6 +31,8 @@ func TestXxx(t *testing.T) {
 		panic(e)
 	}
 
+	fmt.Println(db.Collections())
+
 	db.RegisterOperator("$like", func(value any, exists bool, operand any) (ok bool, e error) {
 		v, ok := value.(string)
 		if !ok {
@@ -48,7 +50,6 @@ func TestXxx(t *testing.T) {
 	if e = users.AutoSchema(ctx, &Customer{}); e != nil {
 		panic(e)
 	}
-
 	// var items = make([]*Customer, 0, 10000)
 	// for k := range 10000 {
 	// 	fmt.Println(k)

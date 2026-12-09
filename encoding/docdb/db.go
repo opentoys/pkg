@@ -89,6 +89,13 @@ func (db *DB) loadSnapshot(s *snapshot) error {
 	return nil
 }
 
+func (db *DB) Collections() (names []string) {
+	for k := range db.data {
+		names = append(names, k)
+	}
+	return
+}
+
 func Open(path string, opts ...Option) (*DB, error) {
 	db := &DB{path: path, data: state{}, threshold: 0.5}
 	for _, opt := range opts {

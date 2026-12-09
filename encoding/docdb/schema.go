@@ -430,6 +430,21 @@ func (c *Collection) Indexes(ctx context.Context) ([]Index, error) {
 	})
 	return out, err
 }
+func (c *Collection) Fields(ctx context.Context) (out []Field, err error) {
+	err = c.read(ctx, func(s *collectionState) error {
+		out = make([]Field, len(s.Fields))
+		for n, f := range s.Fields {
+			out[n] = Field{
+				Name:     f.Name,
+				Type:     f.Type,
+				Required: f.Required,
+				Nullable: f.Nullable,
+			}
+		}
+		return nil
+	})
+	return out, err
+}
 func checkContext(ctx context.Context) error {
 	if ctx == nil {
 		return ErrNilContext
