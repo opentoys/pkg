@@ -88,12 +88,13 @@ func (t *AVLTree[K, V]) Size() int     { return t.size }
 func (t *AVLTree[K, V]) IsEmpty() bool { return t.size == 0 }
 
 // Insert 插入或更新键值（键存在则更新值）。
-func (t *AVLTree[K, V]) Insert(key K, val V) {
+func (t *AVLTree[K, V]) Insert(key K, val V) bool {
 	newRoot, inserted := avlPut(t.root, key, val)
 	t.root = newRoot
 	if inserted {
 		t.size++
 	}
+	return inserted
 }
 
 func avlPut[K cmp.Ordered, V any](n *avlNode[K, V], key K, val V) (*avlNode[K, V], bool) {
@@ -136,12 +137,13 @@ func (t *AVLTree[K, V]) Search(key K) (V, bool) {
 	return zero, false
 }
 
-func (t *AVLTree[K, V]) Delete(key K) {
+func (t *AVLTree[K, V]) Delete(key K) bool {
 	newRoot, removed := avlDelete(t.root, key)
 	t.root = newRoot
 	if removed {
 		t.size--
 	}
+	return removed
 }
 
 func avlDelete[K cmp.Ordered, V any](n *avlNode[K, V], key K) (*avlNode[K, V], bool) {

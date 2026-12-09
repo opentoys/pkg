@@ -32,13 +32,14 @@ func NewRB[K cmp.Ordered, V any]() *RBTree[K, V] {
 func (t *RBTree[K, V]) Size() int     { return t.size }
 func (t *RBTree[K, V]) IsEmpty() bool { return t.size == 0 }
 
-func (t *RBTree[K, V]) Insert(key K, val V) {
+func (t *RBTree[K, V]) Insert(key K, val V) bool {
 	var inserted bool
 	t.root, inserted = rbInsert(t.root, key, val)
 	if inserted {
 		t.size++
 	}
 	t.root.color = rbBlack
+	return inserted
 }
 
 func rbInsert[K cmp.Ordered, V any](root *rbNode[K, V], key K, val V) (*rbNode[K, V], bool) {
@@ -171,7 +172,7 @@ func (t *RBTree[K, V]) Search(key K) (V, bool) {
 	return zero, false
 }
 
-func (t *RBTree[K, V]) Delete(key K) {
+func (t *RBTree[K, V]) Delete(key K) (ok bool) {
 	n := t.root
 	for n != nil {
 		if key < n.key {
@@ -187,6 +188,7 @@ func (t *RBTree[K, V]) Delete(key K) {
 	}
 	t.root = rbDelete(t.root, n)
 	t.size--
+	return true
 }
 
 func rbDelete[K cmp.Ordered, V any](root *rbNode[K, V], v *rbNode[K, V]) *rbNode[K, V] {

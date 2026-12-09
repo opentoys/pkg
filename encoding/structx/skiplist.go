@@ -94,7 +94,7 @@ func (s *SkipList[K, V]) Search(key K) (V, bool) {
 }
 
 // Add 插入，存在则更新。返回 true 表示新增，false 表示更新。（保留 bool 语义）
-func (s *SkipList[K, V]) Add(key K, value V) bool {
+func (s *SkipList[K, V]) Insert(key K, value V) bool {
 	update := s.findPredecessors(key)
 	current := update[0].forward[0]
 
@@ -125,11 +125,8 @@ func (s *SkipList[K, V]) Add(key K, value V) bool {
 	return true
 }
 
-// Insert 满足 Tree 接口（无返回值），内部委托给 Add。
-func (s *SkipList[K, V]) Insert(key K, value V) { s.Add(key, value) }
-
-// Remove 删除。返回 true 表示确实删到了。（保留 bool 语义）
-func (s *SkipList[K, V]) Remove(key K) bool {
+// Delete 删除。返回 true 表示确实删到了。（保留 bool 语义）
+func (s *SkipList[K, V]) Delete(key K) bool {
 	update := s.findPredecessors(key)
 	current := update[0].forward[0]
 
@@ -151,9 +148,6 @@ func (s *SkipList[K, V]) Remove(key K) bool {
 	s.length--
 	return true
 }
-
-// Delete 满足 Tree 接口（无返回值），内部委托给 Remove。
-func (s *SkipList[K, V]) Delete(key K) { s.Remove(key) }
 
 // Between 范围查询，包含 start 和 end。（原 Range(start, end) 改名让位）
 func (s *SkipList[K, V]) Between(start, end K) []Item[K, V] {
