@@ -7,7 +7,7 @@ import (
 
 func TestNew(t *testing.T) {
 	for range 100 {
-		fmt.Println(New().String())
+		fmt.Println(NewShortString())
 	}
 }
 

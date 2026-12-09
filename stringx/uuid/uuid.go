@@ -4,6 +4,8 @@ import (
 	"crypto/rand"
 	"sync"
 	"time"
+
+	"github.com/opentoys/pkg/encoding/base64"
 )
 
 type uuid []byte
@@ -55,6 +57,11 @@ var (
 
 func Newv7String() string {
 	return Newv7().String()
+}
+
+// base64.OrderEncoding.EncodeToString(Newv7())
+func NewShortString() string {
+	return base64.OrderEncoding.EncodeToString(Newv7())
 }
 
 func Newv7() (u uuid) {
