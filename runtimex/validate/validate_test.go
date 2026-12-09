@@ -12,7 +12,9 @@ import (
 
 func TestRegexp(t *testing.T) {
 	type Params struct {
-		Name int `validate:"regexp=[0-9]{1%2C10};用户名非法"`
+		Name  string `validate:"regexp=[0-9]{1%2C10};用户名非法"`
+		Age   uint8
+		Phone string
 	}
 	validate.Register("regexp", func(value any, argument string) error {
 		v, ok := value.(string)
@@ -25,7 +27,7 @@ func TestRegexp(t *testing.T) {
 		}
 		return nil
 	})
-	fmt.Println(validate.Validate(&Params{}))
+	fmt.Println(validate.Validate(&Params{Name: "123"}))
 }
 
 func TestValidate(t *testing.T) {

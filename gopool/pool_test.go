@@ -2,11 +2,32 @@ package gopool
 
 import (
 	"errors"
+	"net/http"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/opentoys/pkg/net/webx"
 )
+
+func TestRate(t *testing.T) {
+
+}
+
+// 示例，限流
+func LimiterWait(prelimit Limit, flush int) webx.Middleware {
+	limiter := NewLimiter(prelimit, flush) // 每秒 prelimit，突发 flush
+	return func(next http.HandlerFunc) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			if e := limiter.Wait(r.Context()); e != nil {
+				http.Error(w, "too many requests", http.StatusTooManyRequests)
+				return
+			}
+			next(w, r)
+		}
+	}
+}
 
 func TestAll(t *testing.T) {
 	var count atomic.Int32
