@@ -31,7 +31,7 @@ func TestAllReturnsPanic(t *testing.T) {
 }
 
 func TestPoolLimitAndWait(t *testing.T) {
-	var p Pool
+	var p Group
 	p.SetLimit(1)
 	started := make(chan struct{})
 	release := make(chan struct{})
@@ -95,7 +95,7 @@ func TestAllWithLimit(t *testing.T) {
 }
 
 func TestSetLimitBetweenRuns(t *testing.T) {
-	var p Pool
+	var p Group
 	p.SetLimit(1)
 	p.Go(func() error { return nil })
 	if err := p.Wait(); err != nil {
