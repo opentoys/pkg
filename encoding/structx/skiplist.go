@@ -14,19 +14,14 @@ const (
 	defaultP        = 0.25
 )
 
-type Item[K cmp.Ordered, V any] struct {
-	Key   K
-	Value V
-}
-
-type node[K cmp.Ordered, V any] struct {
+type sknode[K cmp.Ordered, V any] struct {
 	key     K
 	value   V
-	forward []*node[K, V]
+	forward []*sknode[K, V]
 }
 
 type SkipList[K cmp.Ordered, V any] struct {
-	head     *node[K, V]
+	head     *sknode[K, V]
 	level    int
 	length   int
 	maxLevel int
@@ -42,7 +37,7 @@ func NewSkiplist[K cmp.Ordered, V any](maxLevel int, p float64) *SkipList[K, V] 
 		p = defaultP
 	}
 	return &SkipList[K, V]{
-		head:     &node[K, V]{forward: make([]*node[K, V], maxLevel)},
+		head:     &sknode[K, V]{forward: make([]*sknode[K, V], maxLevel)},
 		level:    1,
 		maxLevel: maxLevel,
 		p:        p,
@@ -65,8 +60,8 @@ func (s *SkipList[K, V]) randomLevel() int {
 	return level
 }
 
-func (s *SkipList[K, V]) findPredecessors(key K) []*node[K, V] {
-	update := make([]*node[K, V], s.maxLevel)
+func (s *SkipList[K, V]) findPredecessors(key K) []*sknode[K, V] {
+	update := make([]*sknode[K, V], s.maxLevel)
 	current := s.head
 	for i := s.level - 1; i >= 0; i-- {
 		for current.forward[i] != nil && current.forward[i].key < key {
@@ -111,10 +106,10 @@ func (s *SkipList[K, V]) Insert(key K, value V) bool {
 		s.level = newLevel
 	}
 
-	newNode := &node[K, V]{
+	newNode := &sknode[K, V]{
 		key:     key,
 		value:   value,
-		forward: make([]*node[K, V], newLevel),
+		forward: make([]*sknode[K, V], newLevel),
 	}
 	for i := 0; i < newLevel; i++ {
 		newNode.forward[i] = update[i].forward[i]
@@ -150,12 +145,7 @@ func (s *SkipList[K, V]) Delete(key K) bool {
 }
 
 // Between 范围查询，包含 start 和 end。（原 Range(start, end) 改名让位）
-func (s *SkipList[K, V]) Between(start, end K) []Item[K, V] {
-	result := make([]Item[K, V], 0)
-	if start > end {
-		return result
-	}
-
+func (s *SkipList[K, V]) Between(start, end K, f func(K, V)) {
 	current := s.head
 	for i := s.level - 1; i >= 0; i-- {
 		for current.forward[i] != nil && current.forward[i].key < start {
@@ -163,12 +153,10 @@ func (s *SkipList[K, V]) Between(start, end K) []Item[K, V] {
 		}
 	}
 	current = current.forward[0]
-
 	for current != nil && current.key <= end {
-		result = append(result, Item[K, V]{Key: current.key, Value: current.value})
+		f(current.key, current.value)
 		current = current.forward[0]
 	}
-	return result
 }
 
 // Range 满足 Tree 接口：按 key 升序遍历全部元素。
@@ -212,7 +200,7 @@ func (s *SkipList[K, V]) Max() (k K, v V, ok bool) {
 
 // Clear 清空
 func (s *SkipList[K, V]) Clear() {
-	s.head = &node[K, V]{forward: make([]*node[K, V], s.maxLevel)}
+	s.head = &sknode[K, V]{forward: make([]*sknode[K, V], s.maxLevel)}
 	s.level = 1
 	s.length = 0
 }
