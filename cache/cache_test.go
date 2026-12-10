@@ -5,7 +5,7 @@ import (
 	"time"
 )
 
-func TestXxx(t *testing.T) {
+func TestNegativeExpiration(t *testing.T) {
 	m := New(512)
 	defer m.Close()
 	m.SetEx("key", "value", -time.Second)

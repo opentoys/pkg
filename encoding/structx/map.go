@@ -37,6 +37,9 @@ func (s *Map[K, V]) Min() (k K, v V, ok bool) { return }
 func (s *Map[K, V]) Insert(k K, v V) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.data == nil {
+		s.data = make(map[K]V)
+	}
 	s.data[k] = v
 	return true
 }

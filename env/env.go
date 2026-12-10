@@ -5,9 +5,13 @@ import (
 	"strings"
 )
 
+// Load parses files in order and returns the first read error.
 func Load(fn func(k, v string), files ...string) error {
 	for _, file := range files {
-		buf, _ := os.ReadFile(file)
+		buf, err := os.ReadFile(file)
+		if err != nil {
+			return err
+		}
 		if len(buf) == 0 {
 			continue
 		}
@@ -16,7 +20,7 @@ func Load(fn func(k, v string), files ...string) error {
 	return nil
 }
 
-// ParseEnv 读取指定路径的 env 文件，返回 map[string]string
+// Parse reads env entries from content and calls fn for each entry.
 func Parse(content []byte, fn func(k, v string)) {
 	lines := strings.Split(string(content), "\n")
 

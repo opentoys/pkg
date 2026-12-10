@@ -17,6 +17,7 @@ func Decode(content []byte, v any) (e error) {
 	return loadenv(envs, v)
 }
 
+// Decodefile loads files in order and decodes their values into v.
 func Decodefile(v any, files ...string) (e error) {
 	var envs = make(map[string]string)
 	if e = Load(func(k, v string) { envs[k] = v }, files...); e != nil {
@@ -72,19 +73,19 @@ func setFieldValue(field reflect.Value, val string) error {
 	case reflect.String:
 		field.SetString(val)
 	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
-		n, err := strconv.ParseInt(val, 10, 64)
+		n, err := strconv.ParseInt(val, 10, field.Type().Bits())
 		if err != nil {
 			return err
 		}
 		field.SetInt(n)
 	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
-		n, err := strconv.ParseUint(val, 10, 64)
+		n, err := strconv.ParseUint(val, 10, field.Type().Bits())
 		if err != nil {
 			return err
 		}
 		field.SetUint(n)
 	case reflect.Float32, reflect.Float64:
-		f, err := strconv.ParseFloat(val, 64)
+		f, err := strconv.ParseFloat(val, field.Type().Bits())
 		if err != nil {
 			return err
 		}

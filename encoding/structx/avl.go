@@ -105,14 +105,12 @@ func avlPut[K cmp.Ordered, V any](n *avlNode[K, V], key K, val V) (*avlNode[K, V
 		var ins bool
 		n.left, ins = avlPut(n.left, key, val)
 		if !ins {
-			n.val = val
 			return n, false
 		}
 	} else if key > n.key {
 		var ins bool
 		n.right, ins = avlPut(n.right, key, val)
 		if !ins {
-			n.val = val
 			return n, false
 		}
 	} else {
