@@ -293,6 +293,9 @@ func (s *client) Response(ctx context.Context, method string, url string) (resp 
 	}
 	for _, fn := range s.before {
 		if e = fn(req); e != nil {
+			if req.Body != nil {
+				req.Body.Close()
+			}
 			return nil, e
 		}
 	}
