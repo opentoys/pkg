@@ -13,6 +13,10 @@ import (
 	"unicode/utf8"
 )
 
+type Validater interface {
+	Validator() error
+}
+
 // Rule returns nil when a value is valid. The argument is the text after '='.
 type Rule func(value any, argument string) error
 
@@ -101,6 +105,9 @@ func Validate(value any) error { return validate.Validate(value) }
 
 // Validate returns the first validation error in field and tag order.
 func (v *Validator) Validate(value any) error {
+	if f, ok := value.(Validater); ok {
+		return f.Validator()
+	}
 	x := reflect.ValueOf(value)
 	for x.IsValid() && (x.Kind() == reflect.Pointer || x.Kind() == reflect.Interface) {
 		if x.IsNil() {
