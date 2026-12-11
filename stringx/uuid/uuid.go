@@ -42,7 +42,9 @@ func NewString() string {
 
 func New() (b uuid) {
 	b = make([]byte, 16)
-	rand.Read(b)
+	if _, err := rand.Read(b); err != nil {
+		panic(err)
+	}
 	b[6] = (b[6] & 0x0f) | 0x40 // 版本 4
 	b[8] = (b[8] & 0x3f) | 0x80 // RFC 4122 变体
 	return b
@@ -52,7 +54,7 @@ func New() (b uuid) {
 var (
 	v7Mu      sync.Mutex
 	v7LastMs  int64
-	v7RandSeq uint64 // 由 rand_a(12bit) + rand_b(62bit 里的部分) 组成的计数器
+	v7RandSeq uint64 // 跨版本位和变体位编码的单调序列
 )
 
 func Newv7String() string {
@@ -70,11 +72,16 @@ func Newv7() (u uuid) {
 	ms := time.Now().UnixMilli()
 
 	v7Mu.Lock()
-	if ms == v7LastMs {
-		// 同一毫秒：计数器递增，保证单调递增
-		v7RandSeq++
-	} else if ms > v7LastMs {
-		// 时间前进：重新取随机种子
+	if ms <= v7LastMs {
+		ms = v7LastMs
+		if v7RandSeq == ^uint64(0) {
+			ms++
+			v7LastMs = ms
+			v7RandSeq = 0
+		} else {
+			v7RandSeq++
+		}
+	} else {
 		var r [8]byte
 		if _, err := rand.Read(r[:]); err != nil {
 			v7Mu.Unlock()
@@ -84,10 +91,6 @@ func Newv7() (u uuid) {
 			uint64(r[3])<<32 | uint64(r[4])<<24 | uint64(r[5])<<16 |
 			uint64(r[6])<<8 | uint64(r[7])
 		v7LastMs = ms
-	} else {
-		// 时钟回拨：强制推进到上次时间戳，避免倒序
-		ms = v7LastMs
-		v7RandSeq++
 	}
 	seq := v7RandSeq
 	v7Mu.Unlock()
@@ -101,23 +104,17 @@ func Newv7() (u uuid) {
 	u[4] = byte(m >> 8)
 	u[5] = byte(m)
 
-	// 2. 用计数器填充字节 6..15（10 字节），取其高字节部分
-	u[6] = byte(seq >> 56)
-	u[7] = byte(seq >> 48)
-	u[8] = byte(seq >> 40)
-	u[9] = byte(seq >> 32)
-	u[10] = byte(seq >> 24)
-	u[11] = byte(seq >> 16)
-	u[12] = byte(seq >> 8)
-	u[13] = byte(seq)
-	// 字节 14、15 用计数器的高位再补一点熵，避免全零
-	u[14] = byte(seq >> 8)
+	// 将序列依次写入非版本位和变体位，保持字节序与序列顺序一致。
+	u[6] = 0x70 | byte(seq>>60)
+	u[7] = byte(seq >> 52)
+	u[8] = 0x80 | byte(seq>>46)&0x3f
+	u[9] = byte(seq >> 38)
+	u[10] = byte(seq >> 30)
+	u[11] = byte(seq >> 22)
+	u[12] = byte(seq >> 14)
+	u[13] = byte(seq >> 6)
+	u[14] = byte(seq << 2)
 	u[15] = byte(seq)
-
-	// 3. 版本号 7：字节 6 高 4 位 = 0111
-	u[6] = (u[6] & 0x0f) | 0x70
-	// 4. 变体：字节 8 高 2 位 = 10
-	u[8] = (u[8] & 0x3f) | 0x80
 
 	return u
 }
