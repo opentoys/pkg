@@ -2,6 +2,7 @@ package mathx
 
 import (
 	"crypto/rand"
+	"encoding/binary"
 	mrand "math/rand/v2"
 	"strings"
 )
@@ -20,4 +21,11 @@ func Randoms(n int) []byte {
 	var buf = make([]byte, n)
 	rand.Read(buf)
 	return buf
+}
+
+// crypro/rand [0, n)
+func Intn(n int) int {
+	var buf = make([]byte, 8)
+	rand.Read(buf)
+	return int(binary.BigEndian.Uint64(buf) % uint64(n))
 }

@@ -2,6 +2,7 @@ package mathx
 
 import (
 	"fmt"
+	"math/rand"
 	"testing"
 
 	"github.com/opentoys/pkg/encoding/base58"
@@ -23,5 +24,11 @@ func TestRandoms(t *testing.T) {
 	for range 100 {
 		buf := Randoms(16)
 		fmt.Println(buf, base58.StdEncoding.EncodeToString(buf))
+	}
+}
+
+func TestIntn(t *testing.T) {
+	for range 10 {
+		fmt.Println(Intn(10), rand.Intn(10))
 	}
 }
