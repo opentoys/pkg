@@ -25,6 +25,7 @@ type Attachment struct {
 }
 
 type Message struct {
+	Name        string
 	Subject     string
 	Body        string
 	To          []string
@@ -180,9 +181,15 @@ func (s *SMTP) encode(w io.Writer, m *Message) (e error) {
 		contentType = "text/html; charset=UTF-8"
 	}
 
+	if m.Name != "" {
+		m.Name = m.Name + "<" + s.user + ">"
+	} else {
+		m.Name = s.user
+	}
+
 	if _, e = fmt.Fprintf(w,
 		"From: %s\r\nTo: %s\r\nSubject: %s\r\nDate: %s\r\nMIME-Version: 1.0\r\n",
-		s.user,
+		m.Name,
 		strings.Join(m.To, ", "),
 		mime.QEncoding.Encode("UTF-8", m.Subject),
 		time.Now().Format(time.RFC1123Z),
