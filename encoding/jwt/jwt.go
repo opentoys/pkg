@@ -17,7 +17,7 @@ var (
 
 var b64 = base64.RawURLEncoding.Strict()
 
-type Hmac func(data []byte) []byte
+type Hmac func(src []byte) (dst []byte)
 
 type JWT struct {
 	alg    string
