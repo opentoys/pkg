@@ -1,0 +1,85 @@
+package stringx
+
+import (
+	"math"
+	"math/big"
+	"strconv"
+	"strings"
+)
+
+// Utf8Length utf8字节长度
+func Utf8Length(s string) int {
+	return len([]rune(s))
+}
+
+// ToFixed 模拟 JavaScript Number.toFixed
+//
+// 近似选择 strconv.FormatFloat(value, 'f', digits, 64)
+func ToFixed(value float64, digits int) string {
+	if digits < 0 || digits > 100 {
+		digits = 2
+	}
+
+	if math.IsNaN(value) {
+		return "NaN"
+	}
+
+	if math.IsInf(value, 1) {
+		return "Infinity"
+	}
+
+	if math.IsInf(value, -1) {
+		return "-Infinity"
+	}
+
+	// JS: 大于等于 1e21 时使用普通数字字符串
+	if math.Abs(value) >= 1e21 {
+		return strconv.FormatFloat(value, 'g', -1, 64)
+	}
+
+	negative := value < 0
+
+	// 获取浮点数的精确有理数表示
+	r := new(big.Rat).SetFloat64(math.Abs(value))
+
+	// 计算 10^digits
+	scale := new(big.Int).Exp(
+		big.NewInt(10),
+		big.NewInt(int64(digits)),
+		nil,
+	)
+
+	// 计算 value * 10^digits
+	numerator := new(big.Int).Mul(r.Num(), scale)
+
+	// 商和余数
+	quotient := new(big.Int)
+	remainder := new(big.Int)
+
+	quotient.QuoRem(numerator, r.Denom(), remainder)
+
+	// 四舍五入：中间值向远离零的方向舍入
+	twice := new(big.Int).Lsh(remainder, 1)
+
+	if twice.Cmp(r.Denom()) >= 0 {
+		quotient.Add(quotient, big.NewInt(1))
+	}
+
+	result := quotient.String()
+
+	// 补齐小数位
+	if digits > 0 {
+		if len(result) <= digits {
+			result = strings.Repeat("0", digits+1-len(result)) + result
+		}
+
+		index := len(result) - digits
+		result = result[:index] + "." + result[index:]
+	}
+
+	if negative {
+		result = "-" + result
+	}
+
+	return result
+}
