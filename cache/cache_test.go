@@ -8,7 +8,7 @@ import (
 )
 
 func TestNegativeExpiration(t *testing.T) {
-	m := New(512)
+	m := New[string](512)
 	defer m.Close()
 	m.SetEx("key", "value", -time.Second)
 	if _, ok := m.Get("key"); ok {
@@ -17,7 +17,7 @@ func TestNegativeExpiration(t *testing.T) {
 }
 
 func TestRegressionDefaultCacheDoesNotExpire(t *testing.T) {
-	c := New(1)
+	c := New[string](1)
 	defer c.Close()
 	c.Set("key", "value")
 	if value, ok := c.Get("key"); !ok || value != "value" {
@@ -26,7 +26,7 @@ func TestRegressionDefaultCacheDoesNotExpire(t *testing.T) {
 }
 
 func TestRegressionGetExExpiration(t *testing.T) {
-	c := New(1)
+	c := New[string](1)
 	defer c.Close()
 	c.SetEx("live", "value", time.Minute)
 	if _, remaining, ok := c.GetEx("live"); !ok || remaining <= 0 || remaining > time.Minute {
@@ -39,7 +39,7 @@ func TestRegressionGetExExpiration(t *testing.T) {
 }
 
 func TestGetAndGetExBoundaries(t *testing.T) {
-	c := New(0)
+	c := New[any](0)
 	defer c.Close()
 	if v, ok := c.Get("missing"); ok || v != nil {
 		t.Fatal(v, ok)
@@ -72,7 +72,7 @@ func TestGetAndGetExBoundaries(t *testing.T) {
 }
 
 func TestDefaultAndExplicitExpiry(t *testing.T) {
-	c := New(1, WithDefaultExpire(time.Hour))
+	c := New[int](1, WithDefaultExpire(time.Hour))
 	defer c.Close()
 	c.Set("default", 1)
 	c.SetEx("permanent", 2, 0)
@@ -98,7 +98,7 @@ func TestDefaultAndExplicitExpiry(t *testing.T) {
 }
 
 func TestTickerRemovesExpiredEntries(t *testing.T) {
-	c := New(1, WithTicker(5*time.Millisecond))
+	c := New[int](1, WithTicker(5*time.Millisecond))
 	defer c.Close()
 	c.SetEx("expired", 1, -time.Second)
 	c.SetEx("permanent", 2, 0)
@@ -126,7 +126,7 @@ func TestTickerRemovesExpiredEntries(t *testing.T) {
 }
 
 func TestConcurrentAccessAndClose(t *testing.T) {
-	c := New(0, WithTicker(time.Millisecond), WithDefaultExpire(time.Minute))
+	c := New[any](0, WithTicker(time.Millisecond), WithDefaultExpire(time.Minute))
 	var wg sync.WaitGroup
 	for worker := 0; worker < 8; worker++ {
 		wg.Add(1)
@@ -158,7 +158,7 @@ func TestConcurrentAccessAndClose(t *testing.T) {
 }
 
 func TestExpiredEntryRemainsUntilCleanup(t *testing.T) {
-	c := New(1, WithTicker(time.Hour))
+	c := New[int](1, WithTicker(time.Hour))
 	defer c.Close()
 	c.SetEx("expired", 1, -time.Second)
 	if _, ok := c.Get("expired"); ok {
@@ -173,7 +173,7 @@ func TestExpiredEntryRemainsUntilCleanup(t *testing.T) {
 }
 
 func TestNegativeDefaultExpiry(t *testing.T) {
-	c := New(1, WithDefaultExpire(-time.Second))
+	c := New[int](1, WithDefaultExpire(-time.Second))
 	defer c.Close()
 	c.Set("key", 1)
 	if _, ok := c.Get("key"); ok {
