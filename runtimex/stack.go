@@ -2,7 +2,6 @@ package runtimex
 
 import (
 	"bytes"
-	"fmt"
 	"os"
 	"runtime"
 	"strconv"
@@ -14,94 +13,159 @@ var (
 	centerDot = []byte("·")
 	dot       = []byte(".")
 	slash     = []byte("/")
-	cache     sync.Map
+
+	cache       sync.Map // PC -> Frame
+	sourceCache sync.Map // File -> Source Lines
 )
 
-func caller(skip int) (pc uintptr, file string, line int, ok bool) {
-	rpc := [1]uintptr{}
-	n := runtime.Callers(skip+1, rpc[:])
-	if n < 1 {
-		return
-	}
-	var frame runtime.Frame
-	pc = rpc[0]
-	if item, ok := cache.Load(pc); ok {
-		frame = item.(runtime.Frame)
-	} else {
-		tmprpc := []uintptr{pc}
-		frame, _ = runtime.CallersFrames(tmprpc).Next()
-		cache.Store(pc, frame)
-	}
-	return frame.PC, frame.File, frame.Line, frame.PC != 0
+// caller 获取当前调用栈的所有 PC。
+// 保留 caller 这一层，使原有 Stack(skip) 的栈层级语义不变。
+func caller(pcs []uintptr) int {
+	return runtime.Callers(1, pcs)
 }
 
-// stack returns a nicely formatted stack frame, skipping skip frames.
+// Stack returns a formatted stack trace, skipping skip frames.
 func Stack(skip int) string {
-	buf := new(bytes.Buffer) // the returned data
-	// As we loop, we open files and read them. These variables record the currently
-	// loaded file.
+	if skip < 0 {
+		skip = 0
+	}
+
+	// 优先使用栈上数组，避免常规情况下分配 PC 数组。
+	var small [64]uintptr
+
+	n := caller(small[:])
+	pcs := small[:n]
+
+	// 调用栈超过缓冲区时扩容。
+	if n == len(small) {
+		size := len(small) * 2
+		pcsBuf := make([]uintptr, size)
+
+		for {
+			n = caller(pcsBuf)
+
+			if n < len(pcsBuf) {
+				pcs = pcsBuf[:n]
+				break
+			}
+
+			pcsBuf = make([]uintptr, len(pcsBuf)*2)
+		}
+	}
+
+	if skip >= len(pcs) {
+		return ""
+	}
+
+	buf := new(bytes.Buffer)
+	buf.Grow(len(pcs) * 96)
+
 	var lines [][]byte
 	var lastFile string
-	for i := skip; ; i++ { // Skip the expected number of frames
-		pc, file, line, ok := caller(i)
-		if !ok {
+
+	for _, rawPC := range pcs[skip:] {
+		frame := frameForPC(rawPC)
+
+		if frame.PC == 0 {
 			break
 		}
-		// Print this much at least.  If we can't find the source, it won't show.
-		fmt.Fprintf(buf, "%s:%d (0x%x)\n", file, line, pc)
+
+		pc := frame.PC
+		file := frame.File
+		line := frame.Line
+
+		writeHeader(buf, file, line, pc)
+
 		if file != lastFile {
-			data, err := os.ReadFile(file)
+			data, err := loadSource(file)
 			if err != nil {
 				continue
 			}
-			lines = bytes.Split(data, []byte{'\n'})
+
+			lines = data
 			lastFile = file
 		}
-		fmt.Fprintf(buf, "\t%s: %s\n", function(pc), source(lines, line))
+
+		buf.WriteByte('\t')
+		buf.Write(function(pc))
+		buf.WriteString(": ")
+		buf.Write(source(lines, line))
+		buf.WriteByte('\n')
 	}
+
 	return buf.String()
+}
+
+// frameForPC 获取 PC 对应的 Frame。
+func frameForPC(pc uintptr) runtime.Frame {
+	if item, ok := cache.Load(pc); ok {
+		return item.(runtime.Frame)
+	}
+
+	tmprpc := [1]uintptr{pc}
+	frame, _ := runtime.CallersFrames(tmprpc[:]).Next()
+
+	actual, _ := cache.LoadOrStore(pc, frame)
+	return actual.(runtime.Frame)
+}
+
+// loadSource 获取源文件内容，缓存成功读取的文件。
+func loadSource(file string) ([][]byte, error) {
+	if item, ok := sourceCache.Load(file); ok {
+		return item.([][]byte), nil
+	}
+
+	data, err := os.ReadFile(file)
+	if err != nil {
+		return nil, err
+	}
+
+	lines := bytes.Split(data, []byte{'\n'})
+
+	actual, _ := sourceCache.LoadOrStore(file, lines)
+	return actual.([][]byte), nil
+}
+
+// writeHeader 输出文件位置。
+func writeHeader(buf *bytes.Buffer, file string, line int, pc uintptr) {
+	buf.WriteString(file)
+	buf.WriteByte(':')
+
+	var tmp [32]byte
+
+	buf.Write(strconv.AppendInt(tmp[:0], int64(line), 10))
+	buf.WriteString(" (0x")
+	buf.Write(strconv.AppendUint(tmp[:0], uint64(pc), 16))
+	buf.WriteString(")\n")
 }
 
 // source returns a space-trimmed slice of the n'th line.
 func source(lines [][]byte, n int) []byte {
-	n-- // in stack trace, lines are 1-indexed but our array is 0-indexed
+	n--
+
 	if n < 0 || n >= len(lines) {
 		return dunno
 	}
+
 	return bytes.TrimSpace(lines[n])
 }
 
-// function returns, if possible, the name of the function containing the PC.
+// function returns the formatted function name.
 func function(pc uintptr) []byte {
 	fn := runtime.FuncForPC(pc)
 	if fn == nil {
 		return dunno
 	}
+
 	name := []byte(fn.Name())
-	// The name includes the path name to the package, which is unnecessary
-	// since the file name is already included.  Plus, it has center dots.
-	// That is, we see
-	//	runtime/debug.*T·ptrmethod
-	// and want
-	//	*T.ptrmethod
-	// Also the package path might contain dot (e.g. code.google.com/...),
-	// so first eliminate the path prefix
+
 	if lastSlash := bytes.LastIndex(name, slash); lastSlash >= 0 {
 		name = name[lastSlash+1:]
 	}
+
 	if period := bytes.Index(name, dot); period >= 0 {
 		name = name[period+1:]
 	}
-	name = bytes.ReplaceAll(name, centerDot, dot)
-	return name
-}
 
-// GoroutineID 获取 Goroutine ID
-func GoroutineID() (uint64, error) {
-	b := make([]byte, 64)
-	n := runtime.Stack(b, false)
-	b = b[:n]
-	b = bytes.TrimPrefix(b, []byte("goroutine "))
-	b = b[:bytes.IndexByte(b, ' ')]
-	return strconv.ParseUint(string(b), 10, 64)
+	return bytes.ReplaceAll(name, centerDot, dot)
 }
