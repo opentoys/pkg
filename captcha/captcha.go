@@ -13,11 +13,14 @@ import (
 	"image/png"
 	"math"
 	"math/big"
+	mrand "math/rand"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
 )
+
+var alphas = []byte{100, 125, 150, 175, 200, 255}
 
 type Captcher interface {
 	// w,h: 120~2048; n <= 0 randomly selects 5~8 shapes; otherwise 1~12.
@@ -78,6 +81,7 @@ type Captcha struct {
 	store      Store
 	shapeMu    sync.RWMutex
 	shapes     map[ShapeType]ShapeRenderer
+	Alpha      bool
 }
 
 var _ Captcher = (*Captcha)(nil)
@@ -143,12 +147,15 @@ func (c *Captcha) Generator(token string, w, h, n int) ([]byte, []byte, error) {
 		return nil, nil, err
 	}
 	registered := c.getShapes()
-	shapes, err := generateShapes(w, h, n, registered)
+	shapes, err := c.generateShapes(w, h, n, registered)
 	if err != nil {
 		return nil, nil, err
 	}
 	for _, s := range shapes {
-		drawShape(bg, s, registered[s.Type])
+		if c.Alpha {
+			s.Color = rgbaWithAlpha(s.Color, alphas[mrand.Intn(6)])
+		}
+		drawShapeOver(bg, s, registered[s.Type])
 	}
 	order := make([]int, n)
 	for i := range order {
@@ -251,7 +258,7 @@ func (c *Captcha) cropBackground(w, h int) (*image.RGBA, error) {
 }
 
 // Randomized grid placement guarantees non-overlap even at 120x120 with 12 shapes.
-func generateShapes(w, h, n int, registered map[ShapeType]ShapeRenderer) ([]Shape, error) {
+func (c *Captcha) generateShapes(w, h, n int, registered map[ShapeType]ShapeRenderer) ([]Shape, error) {
 	palette := []color.RGBA{{231, 76, 60, 255}, {52, 152, 219, 255}, {46, 204, 113, 255}, {241, 196, 15, 255}, {155, 89, 182, 255}, {230, 126, 34, 255}, {26, 188, 156, 255}, {52, 73, 94, 255}, {233, 30, 99, 255}, {121, 85, 72, 255}, {63, 81, 181, 255}, {0, 150, 136, 255}}
 	types := make([]ShapeType, 0, len(registered))
 	for t := range registered {
@@ -303,9 +310,33 @@ func generateShapes(w, h, n int, registered map[ShapeType]ShapeRenderer) ([]Shap
 		if err != nil {
 			return nil, err
 		}
-		shapes[i] = Shape{i, types[i%len(types)], palette[i], x, y, size}
+		shapes[i] = Shape{
+			ID: i, X: x, Y: y, Size: size,
+			Type:  types[i%len(types)],
+			Color: palette[i],
+		}
 	}
 	return shapes, nil
+}
+
+// rgbaWithAlpha returns a premultiplied color.RGBA with the requested alpha.
+// color.RGBA stores premultiplied channel values, so RGB must be scaled too.
+func rgbaWithAlpha(c color.RGBA, a uint8) color.RGBA {
+	return color.RGBA{
+		R: uint8(uint16(c.R) * uint16(a) / 255),
+		G: uint8(uint16(c.G) * uint16(a) / 255),
+		B: uint8(uint16(c.B) * uint16(a) / 255),
+		A: a,
+	}
+}
+
+// drawShapeOver draws one shape to a transparent layer, then alpha-composites
+// that layer over the background. This preserves the original background.
+func drawShapeOver(dst *image.RGBA, s Shape, r ShapeRenderer) {
+	bounds := image.Rect(s.X, s.Y, s.X+s.Size, s.Y+s.Size)
+	layer := image.NewRGBA(bounds)
+	drawShape(layer, s, r)
+	draw.Draw(dst, bounds, layer, bounds.Min, draw.Over)
 }
 
 func inBounds(s Shape, x, y int) bool {

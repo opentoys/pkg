@@ -1,420 +1,136 @@
 
-class CaptchaWidget extends HTMLElement {
-    constructor() {
+class Captcha extends EventTarget {
+    static _styleInstalled = false;
+
+    constructor(options = {}) {
         super();
 
-        this.attachShadow({ mode: "open" });
+        this.options = {
+            width: 240, // 默认区域宽度
+            height: 120, // 默认区域高度
+            maxClicks: 0, // 最大点击次数
+            gap: 10,
+            zIndex: 2147483647, // 层级--最大
+            maskColor: "rgba(0,0,0,.55)", // 背景色
+            click_order: '点击顺序', // alt 文本信息 顺序文本展示
+            redo: '撤销', // 撤销按钮文案
+            reset: '重置', // 重置按钮文案
+            captcha: '验证码', // 验证码 alt 文案
+            ...options
+        };
 
-        this._image = "";
-        this._order = "";
-        this._width = null;
-        this._height = null;
-        this._maxClicks = 0;
-        this._points = [];
+        this.image = "";
+        this.order = "";
+        this.points = [];
 
-        this._target = null;
-        this._visible = true;
-        this._completed = false;
-        this._gap = 10;
+        this.visible = false;
+        this.completed = false;
+
+        this._anchor = null;
+        this._fullscreen = false;
+        this._bodyOverflow = null;
         this._raf = 0;
+        this._destroyed = false;
 
-        this.shadowRoot.innerHTML = `
-            <style>
-                :host {
-                    display: inline-block;
-                    font-family: Arial, sans-serif;
-                    font-size: 14px;
-                    color: #333;
-                    box-sizing: border-box;
-                }
+        this._installStyle();
+        this._createElement();
+        this._bindEvents();
+    }
 
-                :host([hidden]) {
-                    display: none !important;
-                }
+    // ==========================================
+    // CSS
+    // ==========================================
 
-                :host([floating]) {
-                    position: fixed;
-                    z-index: 99999;
-                    margin: 0;
-                    padding: 0;
-                    border: none;
-                    overflow: visible;
-                    background: transparent;
-                }
+    _installStyle() {
+        if (Captcha._styleInstalled) return;
+        const style = document.createElement("style");
+        style.textContent = `.captcha-mask { position: fixed; inset: 0; display: none; background: rgba(0,0,0,.55);}
+.captcha-mask.captcha-mask-visible { display: block;}
+.captcha-popup { position: fixed; display: none; width: max-content; max-width: calc(100vw - 16px); box-sizing: border-box; font: 14px Arial, sans-serif; color: #333;}
+.captcha-popup,.captcha-popup * { box-sizing: border-box;}
+.captcha-popup.captcha-visible { display: block;}
+.captcha-container { display: flex; flex-direction: column; align-items: stretch; gap: 10px; padding: 12px; max-height: calc(100vh - 16px); overflow: auto; background: #fff; border: 1px solid #e5e7eb; border-radius: 10px; box-shadow: 0 6px 24px rgba(0,0,0,.18);}
+.captcha-guide { display: flex; justify-content: space-between; min-width: 0; align-items: center;}
+.captcha-order { display: block; max-width: 100%; height: auto; user-select: none; -webkit-user-drag: none;}
+.captcha-stage { position: relative; align-self: center; width: fit-content; max-width: 100%; overflow: hidden; line-height: 0; user-select: none;}
+.captcha-image { display: block; max-width: 100%; height: auto; object-fit: fill; cursor: crosshair; touch-action: manipulation; -webkit-user-drag: none;}
+.captcha-markers { position: absolute; inset: 0; pointer-events: none;}
+.captcha-marker { position: absolute; display: flex; align-items: center; justify-content: center; width: 22px; height: 22px; border: 2px solid #fff; border-radius: 50%; background: rgba(20,25,35,.88); color: #fff; font-size: 12px; font-weight: bold; line-height: 1; transform: translate(-50%, -50%);}
+.captcha-toolbar { display: flex; align-items: center; gap: 8px; font-size: 12px;}
+.captcha-counter { flex: 1; color: #777;}
+.captcha-popup button { padding: 5px 10px; border: 1px solid #ddd; border-radius: 5px; background: #fff; color: #333; font-size: 12px; cursor: pointer;}
+.captcha-popup button:hover { background: #f5f5f5;}
+.captcha-popup button:disabled { opacity: .4; cursor: not-allowed;}
+.captcha-arrow { position: absolute; bottom: -6px; left: 50%; width: 11px; height: 11px; background: #fff; border-right: 1px solid #e5e7eb; border-bottom: 1px solid #e5e7eb; transform: translateX(-50%) rotate(45deg); pointer-events: none;}
+.captcha-popup.captcha-bottom .captcha-arrow { top: -6px; bottom: auto; transform: translateX(-50%) rotate(225deg);}
+.captcha-popup.captcha-center .captcha-arrow { display: none;}`;
 
-                .container {
-                    display: flex;
-                    flex-direction: column;
-                    gap: 10px;
-                }
+        document.head.appendChild(style);
+        Captcha._styleInstalled = true;
+    }
 
-                :host([floating]) .container {
-                    padding: 12px;
-                    border: 1px solid #e5e7eb;
-                    border-radius: 10px;
-                    background: #fff;
-                    box-shadow: 0 6px 24px rgba(0,0,0,.15);
-                }
+    // ==========================================
+    // DOM
+    // ==========================================
 
-                .guide {
-                    display: flex;
-                    align-items: center;
-                    justify-content: center;
-                    min-height: 30px;
-                    min-width: 0;
-                }
+    _createElement() {
+        this.mask = document.createElement("div");
+        this.mask.className = "captcha-mask";
+        this.mask.style.zIndex = this.options.zIndex - 1;
+        this.mask.style.background = this.options.maskColor;
 
-                .guide img {
-                    display: block;
-                    max-width: 100%;
-                    height: auto;
-                }
+        this.element = document.createElement("div");
+        this.element.className = "captcha-popup";
+        this.element.style.zIndex = this.options.zIndex;
 
-                .stage {
-                    position: relative;
-                    align-self: center;
-                    width: fit-content;
-                    max-width: 100%;
-                    overflow: hidden;
-                    user-select: none;
-                    -webkit-user-select: none;
-                    line-height: 0;
-                }
-
-                .main-image {
-                    display: block;
-                    max-width: 100%;
-                    height: auto;
-                    object-fit: fill;
-                    cursor: crosshair;
-                    -webkit-user-drag: none;
-                    touch-action: manipulation;
-                }
-
-                .markers {
-                    position: absolute;
-                    inset: 0;
-                    pointer-events: none;
-                }
-
-                .marker {
-                    position: absolute;
-                    width: 22px;
-                    height: 22px;
-                    transform: translate(-50%, -50%);
-                    border-radius: 50%;
-                    background: rgba(20,25,35,.85);
-                    border: 2px solid #fff;
-                    color: #fff;
-                    font-size: 12px;
-                    font-weight: bold;
-                    display: flex;
-                    align-items: center;
-                    justify-content: center;
-                    box-sizing: border-box;
-                    line-height: normal;
-                }
-
-                .toolbar {
-                    display: flex;
-                    align-items: center;
-                    gap: 8px;
-                    font-size: 12px;
-                    line-height: normal;
-                }
-
-                .counter {
-                    margin-right: auto;
-                    color: #777;
-                }
-
-                button {
-                    border: 1px solid #ddd;
-                    border-radius: 5px;
-                    background: #fff;
-                    padding: 5px 10px;
-                    cursor: pointer;
-                    color: #333;
-                    white-space: nowrap;
-                }
-
-                button:hover {
-                    background: #f5f5f5;
-                }
-
-                button:disabled {
-                    opacity: .4;
-                    cursor: not-allowed;
-                }
-
-                .arrow {
-                    display: none;
-                    position: absolute;
-                    width: 10px;
-                    height: 10px;
-                    background: #fff;
-                    border-right: 1px solid #e5e7eb;
-                    border-bottom: 1px solid #e5e7eb;
-                    transform: translateX(-50%) rotate(45deg);
-                    bottom: -5px;
-                    pointer-events: none;
-                }
-
-                :host([floating]) .arrow {
-                    display: block;
-                }
-
-                :host([placement="bottom"]) .arrow {
-                    bottom: auto;
-                    top: -5px;
-                    transform: translateX(-50%) rotate(225deg);
-                }
-            </style>
-
-            <div class="container">
-                <div class="guide">
-                    <img class="order-image"
-                         alt="点击顺序提示"
-                         draggable="false" />
+        this.element.innerHTML = `<div class="captcha-container">
+                <div class="captcha-guide">
+                    ${this.options.click_order}<img class="captcha-order" alt="${this.options.click_order}" draggable="false">
                 </div>
-
-                <div class="stage">
-                    <img class="main-image"
-                         alt="图形验证码"
-                         draggable="false" />
-                    <div class="markers"></div>
+                <div class="captcha-stage">
+                    <img class="captcha-image" alt="${this.options.captcha}" draggable="false">
+                    <div class="captcha-markers"></div>
                 </div>
-
-                <div class="toolbar">
-                    <span class="counter">0 次点击</span>
-                    <button type="button" class="undo">撤销</button>
-                    <button type="button" class="reset">重置</button>
+                <div class="captcha-toolbar">
+                    <span class="captcha-counter">0 次点击</span>
+                    <button type="button" class="captcha-undo">${this.options.redo}</button>
+                    <button type="button" class="captcha-reset">${this.options.reset}</button>
                 </div>
             </div>
+            <div class="captcha-arrow"></div>`;
 
-            <div class="arrow"></div>
-        `;
+        const $ = selector => this.element.querySelector(selector);
 
-        const $ = selector => this.shadowRoot.querySelector(selector);
+        this.$image = $(".captcha-image");
+        this.$order = $(".captcha-order");
+        this.$stage = $(".captcha-stage");
+        this.$markers = $(".captcha-markers");
+        this.$counter = $(".captcha-counter");
+        this.$undo = $(".captcha-undo");
+        this.$reset = $(".captcha-reset");
+        this.$arrow = $(".captcha-arrow");
 
-        this.$image = $(".main-image");
-        this.$order = $(".order-image");
-        this.$markers = $(".markers");
-        this.$counter = $(".counter");
-        this.$undo = $(".undo");
-        this.$reset = $(".reset");
-        this.$arrow = $(".arrow");
+        document.body.append(this.mask, this.element);
 
-        this.$image.addEventListener("click", e => {
-            this._handleClick(e);
-        });
-
-        this.$undo.addEventListener("click", () => this.undo());
-        this.$reset.addEventListener("click", () => this.reset());
-
-        this.$image.addEventListener("load", () => {
-            this._renderMarkers();
-            this._schedulePosition();
-        });
-
-        this.$order.addEventListener("load", () => {
-            this._schedulePosition();
-        });
-
-        // 绑定按钮事件
-        this._onTargetClick = () => {
-            this.toggle();
-        };
-
-        // 点击组件外部自动隐藏
-        this._onOutsideClick = e => {
-            if (!this._target || !this._visible) return;
-
-            const path = e.composedPath();
-
-            if (path.includes(this) ||
-                path.includes(this._target)) {
-                return;
-            }
-
-            this.hide();
-        };
-
-        // ESC 关闭
-        this._onKeyDown = e => {
-            if (e.key === "Escape" && this._target) {
-                this.hide();
-            }
-        };
-
-        this._onViewportChange = () => {
-            this._schedulePosition();
-        };
-
-        this._resizeObserver =
-            typeof ResizeObserver !== "undefined"
-                ? new ResizeObserver(this._onViewportChange)
-                : null;
-
-        this._updateImages();
-        this._updateToolbar();
-    }
-
-    // ------------------------------------------
-    // 生命周期
-    // ------------------------------------------
-
-    static get observedAttributes() {
-        return [
-            "image",
-            "order",
-            "width",
-            "height",
-            "max-clicks",
-            "bind"
-        ];
-    }
-
-    attributeChangedCallback(name, oldValue, newValue) {
-        if (oldValue === newValue) return;
-
-        switch (name) {
-            case "image":
-                this.image = newValue;
-                break;
-
-            case "order":
-                this.order = newValue;
-                break;
-
-            case "width":
-                this.width = newValue;
-                break;
-
-            case "height":
-                this.height = newValue;
-                break;
-
-            case "max-clicks":
-                this.maxClicks = newValue;
-                break;
-
-            case "bind":
-                if (this.isConnected) {
-                    if (newValue) {
-                        this.bind(newValue);
-                    } else {
-                        this.unbind();
-                    }
-                }
-                break;
-        }
-    }
-
-    connectedCallback() {
-        this._applySize();
-
-        const target = this.getAttribute("bind");
-
-        if (target) {
-            this.bind(target);
-        } else if (this._target) {
-            this._attachListeners();
-        }
-    }
-
-    disconnectedCallback() {
-        this._detachListeners();
-        this._closePopover();
-
-        if (this._raf) {
-            cancelAnimationFrame(this._raf);
-            this._raf = 0;
-        }
-    }
-
-    // ------------------------------------------
-    // 属性
-    // ------------------------------------------
-
-    set image(value) {
-        this._image = value || "";
-        this.reset(false);
-        this._updateImages();
-    }
-
-    get image() {
-        return this._image;
-    }
-
-    set order(value) {
-        this._order = value || "";
-        this.reset(false);
-        this._updateImages();
-    }
-
-    get order() {
-        return this._order;
-    }
-
-    set width(value) {
-        this._width = value;
         this._applySize();
     }
 
-    get width() {
-        return this._width;
-    }
-
-    set height(value) {
-        this._height = value;
-        this._applySize();
-    }
-
-    get height() {
-        return this._height;
-    }
-
-    set maxClicks(value) {
-        this._maxClicks = Math.max(
-            0,
-            Math.floor(Number(value) || 0)
-        );
-
-        this.reset(false);
-    }
-
-    get maxClicks() {
-        return this._maxClicks;
-    }
-
-    get visible() {
-        return this._visible;
-    }
-
-    // ------------------------------------------
-    // 数据初始化
-    // ------------------------------------------
+    // ==========================================
+    // 数据
+    // ==========================================
 
     setData(options = {}) {
-        if (options.image !== undefined) {
-            this._image = options.image || "";
-        }
-
-        if (options.order !== undefined) {
-            this._order = options.order || "";
-        }
-
-        if (options.width !== undefined) {
-            this._width = options.width;
-        }
-
-        if (options.height !== undefined) {
-            this._height = options.height;
-        }
-
+        if (this._destroyed) return this;
+        if (options.image !== undefined) this.image = options.image || "";
+        if (options.order !== undefined) this.order = options.order || "";
+        if (options.width !== undefined) this.options.width = options.width;
+        if (options.height !== undefined) this.options.height = options.height;
+        if (options.redo !== undefined) this.options.redo = options.redo;
+        if (options.reset !== undefined) this.options.reset = options.reset;
+        if (options.captcha !== undefined) this.options.captcha = options.captcha;
+        if (options.click_order !== undefined) this.options.click_order = options.click_order;
         if (options.maxClicks !== undefined) {
-            this._maxClicks = Math.max(
+            this.options.maxClicks = Math.max(
                 0,
                 Math.floor(Number(options.maxClicks) || 0)
             );
@@ -424,291 +140,20 @@ class CaptchaWidget extends HTMLElement {
         this._updateImages();
         this._applySize();
         this._schedulePosition();
-    }
-
-    // ------------------------------------------
-    // 按钮绑定
-    // ------------------------------------------
-
-    bind(target, options = {}) {
-        if (typeof target === "string") {
-            target = document.querySelector(target);
-        }
-
-        if (!(target instanceof HTMLElement)) {
-            throw new Error("Invalid captcha target");
-        }
-
-        if (target === this || this.contains(target)) {
-            throw new Error("Invalid captcha binding");
-        }
-
-        // 清理旧绑定
-        this.unbind();
-
-        this._target = target;
-
-        this._gap = Number.isFinite(options.gap)
-            ? Math.max(0, options.gap)
-            : 10;
-
-        this.setAttribute("floating", "");
-
-        // 支持 Popover API 时使用浏览器顶层，
-        // 避免被父容器 overflow:hidden 裁剪。
-        if (typeof this.showPopover === "function") {
-            this.setAttribute("popover", "manual");
-        }
-
-        this._target.setAttribute("aria-expanded", "false");
-
-        this._visible = false;
-        this.hidden = true;
-
-        if (this.isConnected) {
-            this._attachListeners();
-        }
-
         return this;
-    }
-
-    unbind() {
-        this._detachListeners();
-        this._closePopover();
-
-        if (this._target) {
-            this._target.removeAttribute("aria-expanded");
-        }
-
-        this._target = null;
-
-        this.removeAttribute("floating");
-        this.removeAttribute("placement");
-        this.removeAttribute("popover");
-
-        this.style.left = "";
-        this.style.top = "";
-        this.style.right = "";
-        this.style.bottom = "";
-        this.style.inset = "";
-        this.style.maxWidth = "";
-
-        this.hidden = false;
-        this._visible = true;
-
-        return this;
-    }
-
-    _attachListeners() {
-        if (!this._target) return;
-
-        this._target.addEventListener(
-            "click", this._onTargetClick
-        );
-
-        document.addEventListener(
-            "pointerdown", this._onOutsideClick, true
-        );
-
-        document.addEventListener(
-            "keydown", this._onKeyDown
-        );
-
-        window.addEventListener(
-            "resize", this._onViewportChange
-        );
-
-        window.addEventListener(
-            "scroll", this._onViewportChange, true
-        );
-
-        this._resizeObserver?.observe(this);
-        this._resizeObserver?.observe(this._target);
-    }
-
-    _detachListeners() {
-        this._target?.removeEventListener(
-            "click", this._onTargetClick
-        );
-
-        document.removeEventListener(
-            "pointerdown", this._onOutsideClick, true
-        );
-
-        document.removeEventListener(
-            "keydown", this._onKeyDown
-        );
-
-        window.removeEventListener(
-            "resize", this._onViewportChange
-        );
-
-        window.removeEventListener(
-            "scroll", this._onViewportChange, true
-        );
-
-        this._resizeObserver?.disconnect();
-    }
-
-    // ------------------------------------------
-    // 显示和隐藏
-    // ------------------------------------------
-
-    show() {
-        if (this._visible) return this;
-
-        if (this._target && !this._target.isConnected) {
-            return this;
-        }
-
-        // 完成后再次打开，清除上一轮点击记录。
-        if (this._completed) {
-            this.reset(false);
-        }
-
-        this.hidden = false;
-        this._visible = true;
-
-        if (this._target) {
-            if (this.hasAttribute("popover") &&
-                typeof this.showPopover === "function") {
-                this.showPopover();
-            }
-
-            this._target.setAttribute("aria-expanded", "true");
-
-            this._updatePosition();
-            this._schedulePosition();
-        }
-
-        this._emit("captcha-show");
-
-        return this;
-    }
-
-    hide() {
-        if (!this._visible) return this;
-
-        this._closePopover();
-
-        this.hidden = true;
-        this._visible = false;
-
-        this._target?.setAttribute("aria-expanded", "false");
-
-        this._emit("captcha-hide");
-
-        return this;
-    }
-
-    toggle() {
-        return this._visible ? this.hide() : this.show();
-    }
-
-    _closePopover() {
-        if (this.hasAttribute("popover") &&
-            typeof this.hidePopover === "function" &&
-            this.matches(":popover-open")) {
-            this.hidePopover();
-        }
-    }
-
-    // ------------------------------------------
-    // 浮动定位
-    // ------------------------------------------
-
-    _schedulePosition() {
-        if (!this._target || !this._visible) return;
-
-        if (this._raf) return;
-
-        this._raf = requestAnimationFrame(() => {
-            this._raf = 0;
-            this._updatePosition();
-        });
-    }
-
-    _updatePosition() {
-        if (!this._target || !this._visible) return;
-
-        const margin = 8;
-        const viewportW = document.documentElement.clientWidth;
-        const viewportH = document.documentElement.clientHeight;
-
-        this.style.maxWidth =
-            Math.max(1, viewportW - margin * 2) + "px";
-
-        this.style.inset = "auto";
-
-        const anchor = this._target.getBoundingClientRect();
-        const popup = this.getBoundingClientRect();
-
-        const w = popup.width;
-        const h = popup.height;
-
-        const center = anchor.left + anchor.width / 2;
-
-        let left = center - w / 2;
-        let top = anchor.top - h - this._gap;
-
-        let placement = "top";
-
-        // 优先展示在按钮上方。
-        // 上方不足、下方空间更大时，自动翻转。
-        const spaceAbove = anchor.top;
-        const spaceBelow = viewportH - anchor.bottom;
-
-        if (top < margin && spaceBelow > spaceAbove) {
-            top = anchor.bottom + this._gap;
-            placement = "bottom";
-        }
-
-        // 防止超出视口左右边界
-        left = Math.max(
-            margin,
-            Math.min(left, viewportW - w - margin)
-        );
-
-        // 防止超出视口上下边界
-        top = Math.max(
-            margin,
-            Math.min(top, viewportH - h - margin)
-        );
-
-        this.style.left = `${left}px`;
-        this.style.top = `${top}px`;
-
-        this.setAttribute("placement", placement);
-
-        // 小箭头指向绑定按钮
-        const arrowX = Math.max(
-            10,
-            Math.min(center - left, w - 10)
-        );
-
-        this.$arrow.style.left = `${arrowX}px`;
-    }
-
-    // ------------------------------------------
-    // 图片处理
-    // ------------------------------------------
-
-    _toDataURL(value) {
-        if (!value) return "";
-
-        value = String(value).trim();
-
-        return value;
     }
 
     _updateImages() {
-        this._setImage(this.$image, this._image);
-        this._setImage(this.$order, this._order);
+        this._setImage(this.$image, this.image);
+        this._setImage(this.$order, this.order);
     }
 
-    _setImage(element, value) {
-        if (value) {
-            element.src = this._toDataURL(value);
+    // 直接使用 src，不进行 Base64 转换
+    _setImage(element, src) {
+        if (src) {
+            if (element.getAttribute("src") !== String(src)) {
+                element.src = src;
+            }
             element.style.display = "block";
         } else {
             element.removeAttribute("src");
@@ -716,198 +161,404 @@ class CaptchaWidget extends HTMLElement {
         }
     }
 
+    // ==========================================
+    // 尺寸
+    // ==========================================
+
     _cssSize(value) {
-        if (value === null ||
-            value === undefined ||
-            value === "") {
-            return "";
-        }
-
-        if (typeof value === "number" ||
-            /^\d+(\.\d+)?$/.test(String(value))) {
-            return Number(value) + "px";
-        }
-
-        return String(value);
+        if (value == null || value === "") return "";
+        return typeof value === "number" ||
+            /^\d+(\.\d+)?$/.test(String(value))
+            ? Number(value) + "px"
+            : String(value);
     }
 
     _applySize() {
-        this.$image.style.width = this._cssSize(this._width);
-        this.$image.style.height = this._cssSize(this._height);
+        this.$image.style.width = this._cssSize(this.options.width);
+        this.$image.style.height = this._cssSize(this.options.height);
+    }
 
+    get width() { return this.options.width; }
+    set width(value) {
+        this.options.width = value;
+        this._applySize();
         this._schedulePosition();
     }
 
-    // ------------------------------------------
-    // 点击位置收集
-    // ------------------------------------------
+    get height() { return this.options.height; }
+    set height(value) {
+        this.options.height = value;
+        this._applySize();
+        this._schedulePosition();
+    }
+
+    get maxClicks() { return this.options.maxClicks; }
+    set maxClicks(value) {
+        this.options.maxClicks = Math.max(
+            0,
+            Math.floor(Number(value) || 0)
+        );
+        this.reset();
+    }
+
+    // ==========================================
+    // 显示
+    // ==========================================
+
+    /**
+     * show()       全屏遮罩居中
+     * show(dom)    DOM 上方浮动
+     * show(selector) CSS 选择器定位
+     * show(x, y)   指定坐标浮动
+     */
+    show(targetOrX, y) {
+        if (this._destroyed) return this;
+        let anchor = null;
+
+        if (targetOrX && typeof targetOrX === "object" && typeof targetOrX.getBoundingClientRect === "function") {
+            anchor = { element: targetOrX };
+        } else if (typeof targetOrX === "string") {
+            const element = document.querySelector(targetOrX);
+            if (!element || !element.isConnected) {
+                throw new Error("Captcha target not found: " + targetOrX);
+            }
+            anchor = { element };
+        } else if (Number.isFinite(targetOrX) && Number.isFinite(y)) {
+            anchor = { x: targetOrX, y };
+        }
+
+        if (anchor?.element && !anchor.element.isConnected) throw new Error("Captcha target is not connected");
+
+        const wasVisible = this.visible;
+        if (this._anchor?.element) this._resizeObserver?.unobserve(this._anchor.element);
+
+        this._anchor = anchor;
+        this._fullscreen = !anchor;
+        if (this._anchor?.element) this._resizeObserver?.observe(this._anchor.element);
+
+        this.mask.classList.toggle("captcha-mask-visible", this._fullscreen);
+        if (this._fullscreen) {
+            this._lockBodyScroll();
+        } else {
+            this._unlockBodyScroll();
+        }
+
+        if (this.completed) { this.reset(false); }
+        this.element.classList.add("captcha-visible");
+        this.visible = true;
+        this._updatePosition();
+        if (!wasVisible) this._emit("captcha-show", { fullscreen: this._fullscreen });
+        return this;
+    }
+
+    // ==========================================
+    // 隐藏
+    // ==========================================
+
+    hide() {
+        if (!this.visible) {
+            this._unlockBodyScroll();
+            return this;
+        }
+        this.element.classList.remove("captcha-visible");
+        this.mask.classList.remove("captcha-mask-visible");
+        if (this._anchor?.element) this._resizeObserver?.unobserve(this._anchor.element);
+        this.visible = false;
+        this._fullscreen = false;
+        this._anchor = null;
+        this._unlockBodyScroll();
+        this._emit("captcha-hide", this._getDetail());
+        return this;
+    }
+
+    toggle(targetOrX, y) { return this.visible ? this.hide() : this.show(targetOrX, y); }
+
+    // ==========================================
+    // 页面滚动锁定
+    // ==========================================
+
+    _lockBodyScroll() {
+        if (this._bodyOverflow !== null) return;
+        this._bodyOverflow = document.body.style.overflow;
+        document.body.style.overflow = "hidden";
+    }
+
+    _unlockBodyScroll() {
+        if (this._bodyOverflow === null) return;
+        document.body.style.overflow = this._bodyOverflow;
+        this._bodyOverflow = null;
+    }
+
+    // ==========================================
+    // 定位
+    // ==========================================
+
+    _updatePosition() {
+        if (!this.visible) return;
+
+        const margin = 8;
+        const gap = this.options.gap;
+
+        const vw = document.documentElement.clientWidth;
+        const vh = document.documentElement.clientHeight;
+
+        const rect = this.element.getBoundingClientRect();
+        const w = rect.width;
+        const h = rect.height;
+
+        let left;
+        let top;
+        let centerX;
+        let placement = "top";
+
+        this.element.classList.remove("captcha-bottom", "captcha-center");
+
+        const anchor = this._anchor;
+        if (this._fullscreen || !anchor) {
+            left = (vw - w) / 2;
+            top = (vh - h) / 2;
+            this.element.classList.add("captcha-center");
+        } else if (anchor.element) {
+            if (!anchor.element.isConnected) return this.hide();
+
+            const r = anchor.element.getBoundingClientRect();
+            centerX = r.left + r.width / 2;
+            left = centerX - w / 2;
+            const above = r.top - gap - margin;
+            const below = vh - r.bottom - gap - margin;
+
+            if (h <= above) {
+                top = r.top - h - gap;
+            } else if (h <= below) {
+                top = r.bottom + gap;
+                placement = "bottom";
+            } else if (above >= below) {
+                top = r.top - h - gap;
+            } else {
+                top = r.bottom + gap;
+                placement = "bottom";
+            }
+        } else {
+            centerX = anchor.x;
+            left = centerX - w / 2;
+            top = anchor.y - h - gap;
+            if (top < margin) {
+                top = anchor.y + gap;
+                placement = "bottom";
+            }
+        }
+
+        left = Math.max(margin, Math.min(left, vw - w - margin));
+        top = Math.max(margin, Math.min(top, vh - h - margin));
+
+        this.element.style.left = left + "px";
+        this.element.style.top = top + "px";
+        if (placement === "bottom") this.element.classList.add("captcha-bottom");
+
+        if (anchor) {
+            const arrowX = Math.max(12, Math.min(centerX - left, w - 12));
+            this.$arrow.style.left = arrowX + "px";
+        }
+    }
+
+    _schedulePosition() {
+        if (!this.visible || this._raf) return;
+        this._raf = requestAnimationFrame(() => {
+            this._raf = 0;
+            this._updatePosition();
+        });
+    }
+
+    // ==========================================
+    // 点击坐标
+    // ==========================================
 
     _handleClick(event) {
-        if (!this._visible || this._completed) return;
+        if (!this.visible || this.completed) return;
 
         const img = this.$image;
+        if (!img.complete || !img.naturalWidth || !img.naturalHeight) return;
 
-        if (!img.complete ||
-            !img.naturalWidth ||
-            !img.naturalHeight) {
-            return;
-        }
-
-        if (this._maxClicks > 0 &&
-            this._points.length >= this._maxClicks) {
-            return;
-        }
+        const max = this.options.maxClicks;
+        if (max > 0 && this.points.length >= max) return;
 
         const rect = img.getBoundingClientRect();
-
         if (!rect.width || !rect.height) return;
 
-        const relativeX = event.clientX - rect.left;
-        const relativeY = event.clientY - rect.top;
+        const dx = event.clientX - rect.left;
+        const dy = event.clientY - rect.top;
+        if (dx < 0 || dx >= rect.width || dy < 0 || dy >= rect.height) return;
 
-        if (relativeX < 0 || relativeX >= rect.width ||
-            relativeY < 0 || relativeY >= rect.height) {
-            return;
-        }
+        // 换算为原始图片像素坐标
+        const x = Math.floor(dx * img.naturalWidth / rect.width);
+        const y = Math.floor(dy * img.naturalHeight / rect.height);
 
-        // 显示坐标转换为原始图片像素坐标
-        const x = Math.floor(
-            relativeX * img.naturalWidth / rect.width
-        );
-
-        const y = Math.floor(
-            relativeY * img.naturalHeight / rect.height
-        );
-
-        this._points.push({
+        this.points.push({
             x: Math.max(0, Math.min(img.naturalWidth - 1, x)),
             y: Math.max(0, Math.min(img.naturalHeight - 1, y))
         });
-
         this._renderMarkers();
-
         const detail = this._getDetail();
 
-        // 达到指定次数
         if (detail.complete) {
-            this._completed = true;
-
-            // 先隐藏，再返回结果
+            this.completed = true;
             this.hide();
-
             this._emit("captcha-change", detail);
             this._emit("captcha-result", detail);
-
-            return;
+        } else {
+            this._emit("captcha-change", detail);
         }
-
-        this._emit("captcha-change", detail);
     }
 
-    // ------------------------------------------
+    // ==========================================
     // 点击标记
-    // ------------------------------------------
+    // ==========================================
 
     _renderMarkers() {
         this.$markers.replaceChildren();
-
         const w = this.$image.naturalWidth;
         const h = this.$image.naturalHeight;
-
         if (w && h) {
-            this._points.forEach((point, index) => {
+            this.points.forEach((point, index) => {
                 const marker = document.createElement("span");
-
-                marker.className = "marker";
+                marker.className = "captcha-marker";
                 marker.textContent = index + 1;
-
-                marker.style.left =
-                    `${(point.x + 0.5) / w * 100}%`;
-
-                marker.style.top =
-                    `${(point.y + 0.5) / h * 100}%`;
-
+                marker.style.left = ((point.x + 0.5) / w * 100) + "%";
+                marker.style.top = ((point.y + 0.5) / h * 100) + "%";
                 this.$markers.appendChild(marker);
             });
         }
-
         this._updateToolbar();
     }
 
     _updateToolbar() {
-        const count = this._points.length;
-
-        this.$counter.textContent =
-            this._maxClicks > 0
-                ? `${count} / ${this._maxClicks}`
-                : `${count} 次点击`;
-
-        this.$undo.disabled = count === 0 || this._completed;
+        const count = this.points.length;
+        const max = this.options.maxClicks;
+        this.$counter.textContent = max > 0 ? `${count} / ${max}` : `${count} 次点击`;
+        this.$undo.disabled = count === 0 || this.completed;
         this.$reset.disabled = count === 0;
     }
 
-    // ------------------------------------------
-    // 撤销、重置、结果
-    // ------------------------------------------
+    // ==========================================
+    // 操作
+    // ==========================================
 
     undo() {
-        if (this._completed || !this._points.length) {
-            return this;
-        }
-
-        this._points.pop();
+        if (this.completed || !this.points.length) return this;
+        this.points.pop();
         this._renderMarkers();
         this._emit("captcha-change", this._getDetail());
-
         return this;
     }
 
     reset(emit = true) {
-        this._points = [];
-        this._completed = false;
-
+        this.points = [];
+        this.completed = false;
         this._renderMarkers();
-
-        if (emit) {
-            this._emit("captcha-change", this._getDetail());
-        }
-
+        if (emit) this._emit("captcha-change", this._getDetail());
         return this;
     }
 
-    getPoints() {
-        return this._points.map(p => ({ ...p }));
-    }
+    // ==========================================
+    // 获取结果
+    // ==========================================
 
-    getResult() {
-        return this._points
-            .map(p => `${p.x},${p.y}`)
-            .join("|");
-    }
-
-    isComplete() {
-        return this._maxClicks > 0 &&
-            this._points.length === this._maxClicks;
-    }
+    getPoints() { return this.points.map(p => ({ ...p })); }
+    getResult() { return this.points.map(p => `${p.x},${p.y}`).join("|"); }
+    isComplete() { return this.options.maxClicks > 0 && this.points.length === this.options.maxClicks; }
 
     _getDetail() {
         return {
             points: this.getPoints(),
             result: this.getResult(),
-            count: this._points.length,
+            count: this.points.length,
             complete: this.isComplete()
         };
     }
 
-    _emit(name, detail = {}) {
-        this.dispatchEvent(new CustomEvent(name, {
-            detail,
-            bubbles: true,
-            composed: true
-        }));
-    }
-}
+    // ==========================================
+    // 事件
+    // ==========================================
 
-if (!customElements.get("captcha-widget")) {
-    customElements.define("captcha-widget", CaptchaWidget);
+    _emit(name, detail = {}) { this.dispatchEvent(new CustomEvent(name, { detail })); }
+
+    _bindEvents() {
+        this._onImageClick = e => this._handleClick(e);
+
+        this._onMaskClick = e => {
+            if (e.target === this.mask) {
+                this.hide();
+            }
+        };
+
+        this._onOutsideClick = e => {
+            if (!this.visible || this._fullscreen) return;
+            if (this.element.contains(e.target)) return;
+            if (this._anchor?.element?.contains(e.target)) return;
+            this.hide();
+        };
+
+        this._onKeyDown = e => {
+            if (e.key === "Escape" && this.visible) {
+                this.hide();
+            }
+        };
+
+        this._onViewportChange = () => {
+            this._schedulePosition();
+        };
+
+        this.$image.addEventListener("click", this._onImageClick);
+        this.$undo.addEventListener("click", () => this.undo());
+        this.$reset.addEventListener("click", () => this.reset());
+
+        this.mask.addEventListener("click", this._onMaskClick);
+
+        document.addEventListener("pointerdown", this._onOutsideClick, true);
+        document.addEventListener("keydown", this._onKeyDown);
+
+        window.addEventListener("resize", this._onViewportChange);
+        window.addEventListener("scroll", this._onViewportChange, true);
+
+        this.$image.addEventListener("load", this._onViewportChange);
+        this.$order.addEventListener("load", this._onViewportChange);
+
+        if (typeof ResizeObserver !== "undefined") {
+            this._resizeObserver = new ResizeObserver(this._onViewportChange);
+            this._resizeObserver.observe(this.element);
+        }
+    }
+
+    // ==========================================
+    // 销毁
+    // ==========================================
+
+    destroy() {
+        if (this._destroyed) return;
+
+        this.hide();
+
+        this.$image.removeEventListener("click", this._onImageClick);
+        this.mask.removeEventListener("click", this._onMaskClick);
+
+        document.removeEventListener("pointerdown", this._onOutsideClick, true);
+        document.removeEventListener("keydown", this._onKeyDown);
+
+        window.removeEventListener("resize", this._onViewportChange);
+        window.removeEventListener("scroll", this._onViewportChange, true);
+
+        this.$image.removeEventListener("load", this._onViewportChange);
+        this.$order.removeEventListener("load", this._onViewportChange);
+
+        this._resizeObserver?.disconnect();
+
+        if (this._raf) {
+            cancelAnimationFrame(this._raf);
+            this._raf = 0;
+        }
+
+        this.element.remove();
+        this.mask.remove();
+        this._destroyed = true;
+    }
 }

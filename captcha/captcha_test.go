@@ -12,6 +12,7 @@ import (
 func TestXxx(t *testing.T) {
 	i, _ := loadImage("bg.png")
 	cap := New(i, NewFStore("capstore", time.Minute))
+	cap.Alpha = true
 
 	fmt.Println(cap.Verify("1224", "185,28|76,90|207,94|50,25"))
 

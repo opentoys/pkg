@@ -10,19 +10,26 @@
 
 <body>
     <button id="captcha-button">点击验证</button>
-    <captcha-widget id="captcha"></captcha-widget>
 </body>
 
 <script>
-    const captcha = document.getElementById("captcha");
+    const captcha = new Captcha({
+        width: 240,
+        height: 120,
+        maxClicks: 4,
+        reset: 'Reset'
+    });
+    const btn = document.getElementById("captcha-button");
+
+    btn.addEventListener("click", e => {
+        captcha.show(btn);
+    });
+
     captcha.setData({
         image: "./image.png",
         order: "./order.png",
-        width: 240,
-        height: 120,
-        maxClicks: 4
     });
-    captcha.bind("#captcha-button");
+
     captcha.addEventListener("captcha-result", (e) => {
         console.log(e.detail.result);
     });
