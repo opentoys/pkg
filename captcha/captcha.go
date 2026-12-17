@@ -29,7 +29,7 @@ type Captcher interface {
 // a challenge.
 type Store interface {
 	Set(key string, value []byte) error
-	Take(key string) (value []byte, ok bool, err error)
+	Get(key string) (value []byte, err error)
 }
 
 var (
@@ -183,11 +183,11 @@ func (c *Captcha) Verify(token, result string) error {
 	if token == "" {
 		return ErrCaptchaNotFound
 	}
-	data, ok, err := c.store.Take(token)
+	data, err := c.store.Get(token)
 	if err != nil {
 		return fmt.Errorf("take captcha: %w", err)
 	}
-	if !ok {
+	if len(data) == 0 {
 		return ErrCaptchaNotFound
 	}
 	var ch challenge

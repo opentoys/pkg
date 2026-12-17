@@ -1,6 +1,7 @@
 package captcha
 
 import (
+	"fmt"
 	"image"
 	"image/png"
 	"os"
@@ -10,7 +11,9 @@ import (
 
 func TestXxx(t *testing.T) {
 	i, _ := loadImage("bg.png")
-	cap := New(i, NewStore(2*time.Minute))
+	cap := New(i, NewFStore("capstore", time.Minute))
+
+	fmt.Println(cap.Verify("1224", "185,28|76,90|207,94|50,25"))
 
 	image, order, e := cap.Generator("1224", 240, 120, 4)
 	if e != nil {
