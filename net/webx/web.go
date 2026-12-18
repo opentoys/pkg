@@ -1,8 +1,10 @@
 package webx
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 )
 
@@ -101,5 +103,71 @@ func Ok(w http.ResponseWriter) {
 }
 
 var Encode = func(w http.ResponseWriter, v any) (e error) {
-	return json.NewEncoder(w).Encode(v)
+	enc := json.NewEncoder(w)
+	enc.SetEscapeHTML(false)
+	return enc.Encode(v)
+}
+
+func Wrap[I any, O any](fn func(context.Context, I) (O, error)) http.HandlerFunc {
+	return Wrapper[I, O](fn).ServeHTTP
+}
+
+type request struct{}
+
+func Request(ctx context.Context) *http.Request {
+	r := ctx.Value(request{})
+	if r == nil {
+		return &http.Request{}
+	}
+	return r.(*http.Request)
+}
+
+type Wrapper[I any, O any] func(ctx context.Context, in I) (out O, e error)
+
+func (f Wrapper[I, O]) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	var in I
+	if r.Body != nil {
+		// 限制请求体大小
+		buf, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
+		if err != nil {
+			http.Error(w, "invalid request body", http.StatusBadRequest)
+			return
+		}
+		switch v := any(in).(type) {
+		case *string:
+			*v = string(buf)
+		case []byte:
+			copy(v, buf)
+		default:
+			// JSON 解析
+			if err = json.Unmarshal(buf, &in); err != nil {
+				http.Error(w, "invalid json", http.StatusBadRequest)
+				return
+			}
+		}
+	}
+
+	// 执行业务逻辑
+	resp, err := f(context.WithValue(r.Context(), request{}, r), in)
+	if err != nil {
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.WriteHeader(http.StatusInternalServerError)
+		Encode(w, map[string]any{"code": -1, "msg": err.Error()})
+		return
+	}
+	// 输出响应
+	switch v := any(resp).(type) {
+	case string:
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		_, _ = io.WriteString(w, v)
+	case []byte:
+		w.Header().Set("Content-Type", http.DetectContentType(v))
+		_, _ = w.Write(v)
+	case io.Reader:
+		w.Header().Set("Content-Type", "application/octet-stream")
+		io.Copy(w, v)
+	default:
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		_ = Encode(w, v)
+	}
 }

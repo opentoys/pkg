@@ -1,8 +1,12 @@
 package webx
 
 import (
+	"bytes"
+	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -22,6 +26,8 @@ func TestSendList(t *testing.T) {
 	recall.HandleFunc("GET /list", Chain(Recovery())(testabc))
 
 	api.HandleFunc("GET /user", Chain(Recovery())(testabc))
+
+	api.HandleFunc("GET /user", Chain(Recovery(), encrypt())(Wrap(wrapper)))
 
 	for _, v := range []string{
 		"/abc", "/panic", "/error", "/404", "/api/order/v1/recall/list",
@@ -65,4 +71,25 @@ func TestRegressionInternalErrorsAreNotExposed(t *testing.T) {
 			}
 		})
 	}
+}
+
+func encrypt() Middleware {
+	return func(hf http.HandlerFunc) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			var data struct {
+				Data string `json:"data"`
+				Iv   string `json:"iv"`
+			}
+			json.NewDecoder(r.Body).Decode(&data)
+			r.Body = io.NopCloser(bytes.NewBufferString(data.Data))
+		}
+	}
+}
+
+func wrapper(ctx context.Context, in any) (out any, e error) {
+	r := Request(ctx)
+	r.Header.Get("")
+	r.URL.Query().Get("")
+	r.Cookie("")
+	return
 }

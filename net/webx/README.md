@@ -1,38 +1,102 @@
 # webx
 
-`webx` 为标准库 `net/http` 提供中间件、路由前缀和 JSON 响应辅助函数。
-
-```go
-import "github.com/opentoys/pkg/net/webx"
-```
+`webx` 为标准库 `net/http` 提供路由前缀、中间件、JSON 辅助函数和泛型处理器。
 
 ## 路由和中间件
 
 ```go
-mux := http.NewServeMux()
-api := webx.Prefix(mux, "/api")
-api.HandleFunc("GET /users", webx.Chain(webx.Recovery())(
-    func(w http.ResponseWriter, r *http.Request) {
-        webx.SendList(w, []string{"Alice", "Bob"}, 2)
-    },
-))
+package main
 
-err := http.ListenAndServe(":8080", mux)
+import (
+    "log"
+    "net/http"
+
+    "github.com/opentoys/pkg/net/webx"
+)
+
+func main() {
+    mux := http.NewServeMux()
+    api := webx.Prefix(mux, "/api") // 注册 /api/，转发时移除 /api
+
+    api.HandleFunc("GET /users", webx.Chain(webx.Recovery())( // 匹配 GET /api/users
+        func(w http.ResponseWriter, r *http.Request) {
+            webx.SendList(w, []string{"Alice", "Bob"}, 2) // 返回列表和总数
+        },
+    ))
+
+    log.Fatal(http.ListenAndServe(":8080", mux))
+}
 ```
 
-示例需要导入 `net/http`。请求路径为 `/api/users`；`Prefix` 将前缀注册到父路由，并在转交子路由前移除前缀。`Chain(a, b)` 的执行顺序为 `a`、`b`、处理函数，再依次返回。
-
-`Recovery` 捕获处理函数的 panic 并通过 `SendError` 返回通用错误。若处理函数已开始写入响应，HTTP 状态码和已发送内容无法撤回。
-
-## JSON 响应
-
-- `SendJson(w, data)`：HTTP 200，响应形如 `{"code":0,"msg":"ok","data":...}`；空数据可能被省略。
-- `SendList(w, items, total)`：将数据包装为 `data.items` 和 `data.total`。
-- `Ok(w)`：HTTP 200，返回 `{"code":0,"msg":"ok"}`。
-- `SendError(w, err)`：直接传入 `*Errcode` 时返回 HTTP 200 和指定业务码、消息；其他错误返回 HTTP 500 和通用消息，不向客户端暴露原始错误。
+`Chain(a, b)` 按 `a → b → handler → b → a` 的顺序执行。`Recovery` 捕获 panic，调用 `SendError` 返回 HTTP 500 和通用错误；已写入的响应内容和状态码无法撤回。
 
 ```go
-webx.SendError(w, webx.NewErrcode(10001, "用户不存在"))
+func addHeader(next http.HandlerFunc) http.HandlerFunc {
+    return func(w http.ResponseWriter, r *http.Request) {
+        w.Header().Set("X-Service", "users") // 在处理函数执行前设置响应头
+        next(w, r)                           // 执行下一个中间件或处理函数
+    }
+}
+
+handler := webx.Chain(webx.Recovery(), addHeader)(usersHandler) // usersHandler 是 http.HandlerFunc
 ```
 
-`Errcode` 实现了 `error` 和 `Is`，可使用 `errors.Is` 按业务码比较。`SendError` 只对直接传入的 `*Errcode` 使用业务错误响应；包装后的错误会作为普通错误处理。`Encode` 默认使用 `json.Encoder`，可由调用方替换；上述响应函数不返回编码错误。
+## 解析请求
+
+```go
+var input struct {
+    Name string `json:"name"`
+}
+if err := webx.ParseJsonBody(r, &input); err != nil { // 读取并解析一个 JSON 值，结束时关闭 r.Body
+    http.Error(w, "invalid JSON", http.StatusBadRequest)
+    return
+}
+webx.SendJson(w, input) // 使用解析结果
+```
+
+`ParseJsonBody` 不限制请求体大小；需要限制时，可在调用前使用 `http.MaxBytesReader` 包装 `r.Body`。
+
+## JSON 响应和业务错误
+
+```go
+webx.SendJson(w, map[string]any{"name": "Alice"}) // 200：{"code":0,"msg":"ok","data":{"name":"Alice"}}
+webx.SendList(w, []string{"Alice", "Bob"}, 2)     // 200：data 包含 items 和 total
+webx.Ok(w)                                        // 200：{"code":0,"msg":"ok"}
+webx.SendError(w, webx.NewErrcode(10001, "用户不存在")) // 200：{"code":10001,"msg":"用户不存在"}
+webx.SendError(w, errors.New("database failed"))       // 500：返回通用消息，不暴露原始错误
+```
+
+`SendJson` 在 `data` 为 nil 时省略该字段。`SendError` 只有直接传入 `*Errcode` 才返回业务错误；包装后的错误按普通错误处理。`errors.Is` 可按 `Code` 比较业务错误：
+
+```go
+notFound := webx.NewErrcode(10001, "用户不存在")
+err := fmt.Errorf("query user: %w", notFound)
+if errors.Is(err, webx.NewErrcode(10001, "")) { // Code 相同即匹配
+    // 处理用户不存在
+}
+```
+
+`webx.Encode` 默认使用 `json.Encoder` 并关闭 HTML 转义，可在程序初始化时替换；响应函数不会返回编码错误。
+
+## 泛型处理器
+
+```go
+type CreateUser struct {
+    Name string `json:"name"`
+}
+type User struct {
+    Name string `json:"name"`
+}
+
+mux.HandleFunc("POST /users", webx.Wrap(func(ctx context.Context, input CreateUser) (User, error) {
+    request := webx.Request(ctx)       // 取得当前 *http.Request
+    _ = request.Header.Get("X-Trace") // 可读取请求头等信息
+    return User{Name: input.Name}, nil // 直接编码为 JSON，不套 SendJson 的响应结构
+}))
+```
+
+`Wrap` 将业务函数转换为 `http.HandlerFunc`，`Wrapper[I, O]` 也可以直接作为 `http.Handler` 使用。请求体存在时，处理器最多读取 1 MiB，并将 JSON 解码到输入类型；读取失败或 JSON 无效时返回 HTTP 400。
+
+输出为 `string` 时使用 `text/plain`，为 `[]byte` 时自动检测内容类型，为 `io.Reader` 时使用 `application/octet-stream`，其他类型直接编码为 JSON。业务函数返回错误时会以 HTTP 500 返回 `{"code":-1,"msg":"..."}`，其中包含原始错误文本；不要返回不应暴露给客户端的内部信息。
+
+`Request(ctx)` 只能从 `Wrap` 或 `Wrapper` 传给业务函数的 context 中取得原请求；其他 context 会得到空的 `http.Request`。当前实现的原始字符串和字节请求体分支存在限制，建议使用结构体接收 JSON；空请求体也可能被当作无效 JSON。
