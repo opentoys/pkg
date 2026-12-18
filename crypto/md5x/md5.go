@@ -2,9 +2,10 @@ package md5x
 
 import (
 	"crypto/md5"
-	"fmt"
+	"encoding/hex"
 )
 
 func New(src []byte) string {
-	return fmt.Sprintf("%x", md5.Sum(nil))
+	buf := md5.Sum(src)
+	return hex.EncodeToString(buf[:])
 }

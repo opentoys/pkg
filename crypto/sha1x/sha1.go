@@ -2,9 +2,10 @@ package sha1x
 
 import (
 	"crypto/sha1"
-	"fmt"
+	"encoding/hex"
 )
 
 func New(src []byte) string {
-	return fmt.Sprintf("%x", sha1.Sum(nil))
+	buf := sha1.Sum(src)
+	return hex.EncodeToString(buf[:])
 }
