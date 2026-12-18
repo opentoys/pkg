@@ -76,3 +76,157 @@ client.AfterResponse(func(resp *http.Response) error {
 示例还需导入 `net/http` 和 `time`。默认客户端没有整体超时时间，可通过 `WithClient` 或请求的 context 设置。回调返回错误会中止处理；响应回调返回错误时，响应体由库关闭。
 
 `WithLogger` 接受实现 `Infof(context.Context, string, ...any)` 的日志器，记录请求方法、响应状态码和耗时。
+
+## JSON 请求
+
+```go
+type CreateUser struct {
+    Name string `json:"name"`
+    Age  int    `json:"age"`
+}
+type User struct {
+    ID   int    `json:"id"`
+    Name string `json:"name"`
+}
+
+var result User
+body, err := client.R().
+    SetJSON(CreateUser{Name: "Alice", Age: 18}). // 设置 application/json 并编码结构体
+    SetResult(&result).                          // 将 JSON 响应解码到 result
+    Post(ctx, "https://example.com/users")      // 返回原始响应体
+if err != nil {
+    return err
+}
+_ = body
+_ = result
+```
+
+## XML 请求
+
+```go
+type XMLUser struct {
+    XMLName xml.Name `xml:"user"`
+    Name    string   `xml:"name"`
+}
+
+var result XMLUser
+body, err := client.R().
+    SetXML(XMLUser{Name: "Alice"}).             // 设置 text/xml 并编码结构体
+    SetResult(&result).                        // 响应 Content-Type 包含 xml 时按 XML 解码
+    Post(ctx, "https://example.com/users.xml")
+if err != nil {
+    return err
+}
+_ = body
+_ = result
+```
+
+示例需要导入 `encoding/xml`。`SetJSON` 和 `SetXML` 传入字符串、`[]byte` 或 `io.Reader` 时直接发送原始内容，不会再次编码。
+
+## URL 编码表单
+
+```go
+body, err := client.R().
+    SetFormData(map[string]string{ // 设置 application/x-www-form-urlencoded
+        "username": "alice",
+        "password": "example",
+    }).
+    Post(ctx, "https://example.com/login")
+if err != nil {
+    return err
+}
+_ = body
+```
+
+## Multipart 表单
+
+```go
+body, err := client.R().
+    SetMultipart(map[string]string{ // 创建 multipart/form-data 文本字段
+        "name": "Alice",
+        "note": "hello",
+    }).
+    Post(ctx, "https://example.com/profile")
+if err != nil {
+    return err
+}
+_ = body
+```
+
+```go
+body, err := client.R().
+    SetMultipart(map[string]io.Reader{ // reader 的内容作为普通表单字段，不包含文件名
+        "description": strings.NewReader("hello"),
+    }).
+    Post(ctx, "https://example.com/profile")
+if err != nil {
+    return err
+}
+_ = body
+```
+
+`SetMultipart` 也接受包含文件字段的 `*multipart.Form`。它会在内存中构造整个请求体，且当前实现会忽略字段读取、文件打开和复制错误。需要上传本地文件并检查错误时，可以自己构造 multipart 请求体：
+
+```go
+file, err := os.Open("avatar.png")
+if err != nil {
+    return err
+}
+defer file.Close()
+
+var buf bytes.Buffer
+form := multipart.NewWriter(&buf)
+if err := form.WriteField("name", "Alice"); err != nil {
+    return err
+}
+part, err := form.CreateFormFile("avatar", "avatar.png") // 设置文件字段和文件名
+if err != nil {
+    return err
+}
+if _, err := io.Copy(part, file); err != nil { // 显式处理文件读取错误
+    return err
+}
+if err := form.Close(); err != nil {
+    return err
+}
+
+body, err := client.R().
+    SetHeader("Content-Type", form.FormDataContentType()). // 包含 multipart boundary
+    SetBody(&buf).
+    Post(ctx, "https://example.com/avatar")
+if err != nil {
+    return err
+}
+_ = body
+```
+
+以上示例需要按需导入 `bytes`、`io`、`mime/multipart`、`os` 和 `strings`。
+
+## 请求头、查询参数和原始请求体
+
+```go
+body, err := client.R().
+    SetHeaders(map[string]string{"Accept": "application/json", "X-App": "demo"}).
+    SetHeader("X-Request-ID", "request-1").
+    SetQueryParams(map[string]string{"page": "1", "size": "20"}).
+    SetQueryParam("tag", "go").
+    SetQueryParam("tag", "http"). // 同名参数会追加，最终包含两个 tag
+    Get(ctx, "https://example.com/users?active=true")
+if err != nil {
+    return err
+}
+_ = body
+```
+
+```go
+body, err := client.R().
+    SetHeader("Content-Type", "text/plain; charset=utf-8").
+    SetBody("hello"). // 也可以传入 []byte 或 io.Reader
+    Do(ctx, http.MethodPut, "https://example.com/message")
+if err != nil {
+    return err
+}
+_ = body
+```
+
+`SetHeader` 和各类请求体设置会追加请求头；同一次请求应避免重复设置 `Content-Type`。`io.Reader` 和 `*bytes.Buffer` 在发送后可能已被读取，重复发送时应重新构造请求体。
