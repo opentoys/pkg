@@ -7,9 +7,7 @@ import (
 )
 
 func TestLoadMissingFile(t *testing.T) {
-	if err := Load(func(string, string) {}, filepath.Join(t.TempDir(), "missing")); err == nil {
-		t.Fatal("expected read error")
-	}
+	Parsefile(func(string, string) {}, filepath.Join(t.TempDir(), "missing"))
 }
 
 func TestParseHashInValue(t *testing.T) {

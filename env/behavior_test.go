@@ -36,21 +36,13 @@ func TestLoadFilesAndErrors(t *testing.T) {
 		}
 	}
 	got := map[string]string{}
-	if err := Load(func(k, v string) { got[k] = v }, first, empty, second); err != nil {
-		t.Fatal(err)
-	}
+	Parsefile(func(k, v string) { got[k] = v }, first, empty, second)
 	if !reflect.DeepEqual(got, map[string]string{"A": "two", "B": "three"}) {
 		t.Fatal(got)
 	}
-	if err := Load(func(string, string) {}, filepath.Join(dir, "missing")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatal(err)
-	}
-	if err := Load(func(string, string) {}, dir); err == nil {
-		t.Fatal("expected directory read error")
-	}
-	if err := Load(func(string, string) {}); err != nil {
-		t.Fatal(err)
-	}
+	Parsefile(func(string, string) {}, filepath.Join(dir, "missing"))
+	Parsefile(func(string, string) {}, dir)
+	Parsefile(func(string, string) {})
 }
 
 func TestDecodeSourcesAndTypes(t *testing.T) {

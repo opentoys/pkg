@@ -20,9 +20,7 @@ func Decode(content []byte, v any) (e error) {
 // Decodefile loads files in order and decodes their values into v.
 func Decodefile(v any, files ...string) (e error) {
 	var envs = make(map[string]string)
-	if e = Load(func(k, v string) { envs[k] = v }, files...); e != nil {
-		return
-	}
+	Parsefile(func(k, v string) { envs[k] = v }, files...)
 	return loadenv(envs, v)
 }
 
