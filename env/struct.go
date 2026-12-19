@@ -14,17 +14,17 @@ import (
 func Decode(content []byte, v any) (e error) {
 	var envs = make(map[string]string)
 	Parse(content, func(k, v string) { envs[k] = v })
-	return loadenv(envs, v)
+	return Load(envs, v)
 }
 
 // Decodefile loads files in order and decodes their values into v.
 func Decodefile(v any, files ...string) (e error) {
 	var envs = make(map[string]string)
 	Parsefile(func(k, v string) { envs[k] = v }, files...)
-	return loadenv(envs, v)
+	return Load(envs, v)
 }
 
-func loadenv(envs map[string]string, v any) (e error) {
+func Load(envs map[string]string, v any) (e error) {
 	rv := reflect.ValueOf(v) // 解析结构体
 	if rv.Kind() != reflect.Ptr || rv.IsNil() {
 		return errors.New("env load only support struct ptr")
