@@ -1,9 +1,13 @@
 package env
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
+
+	"github.com/opentoys/pkg/stringx"
 )
 
 func TestLoadMissingFile(t *testing.T) {
@@ -43,13 +47,30 @@ func TestDecodefile(t *testing.T) {
 	}
 	var config struct {
 		Password  string
-		Value     string `env:",asd1111"`
+		Value     string  `env:",asd1111"`
+		Value2    *string `env:",asd1111"`
 		OtherWill int
+		Ts        time.Duration `env:",1m2s"`
+		Arr       []string      `env:",2|4|3"`
+		Data      *struct {
+			App string `env:",asdasd"`
+		}
+		Brr enum `env:",1|2|3"`
 	}
 	if err := Decodefile(&config, path); err != nil {
 		t.Fatal(err)
 	}
+	fmt.Printf("%+v\n", config)
+	fmt.Printf("%+v\n", config.Data)
+	fmt.Printf("%+v\n", config.Brr)
 	if config.Password != "file-value" || config.Value != "asd1111" || config.OtherWill != 123 {
 		t.Fatal(config)
 	}
+}
+
+type enum []string
+
+func (e *enum) Decode(s string) (err error) {
+	*e = stringx.Split(s, "|")
+	return
 }

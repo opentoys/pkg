@@ -7,6 +7,13 @@ import (
 	"strings"
 )
 
+func Split(s, sep string) (srr []string) {
+	if len(s) == 0 {
+		return srr
+	}
+	return strings.Split(s, sep)
+}
+
 // Utf8Length utf8字节长度
 func Utf8Length(s string) int {
 	return len([]rune(s))
