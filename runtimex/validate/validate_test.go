@@ -11,10 +11,14 @@ import (
 )
 
 func TestRegexp(t *testing.T) {
+	type aaa struct {
+		A string `validate:"min=2"`
+	}
 	type Params struct {
-		Name  string `validate:"regexp=[0-9]{1%2C10};用户名非法"`
-		Age   uint8
-		Phone string
+		// Name  string `validate:"regexp=[0-9]{1%2C10};用户名非法"`
+		// Age   uint8
+		// Phone string `validate:"min=0"`
+		Data []*aaa `validate:""`
 	}
 	validate.Register("regexp", func(value any, argument string) error {
 		v, ok := value.(string)
@@ -27,7 +31,7 @@ func TestRegexp(t *testing.T) {
 		}
 		return nil
 	})
-	fmt.Println(validate.Validate(&Params{Name: "123"}))
+	fmt.Println(validate.Validate(&Params{Data: []*aaa{{"111"}, {}}}))
 }
 
 func TestValidate(t *testing.T) {

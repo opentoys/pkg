@@ -85,11 +85,15 @@ func fieldsOf(typ reflect.Type) []fieldInfo {
 	for i := 0; i < typ.NumField(); i++ {
 		field := typ.Field(i)
 		tag, ok := field.Tag.Lookup("validate")
-		if !ok || tag == "" || tag == "-" {
+		if tag == "-" || (field.PkgPath != "" && (!ok || tag == "")) {
 			continue
 		}
 		info := fieldInfo{index: i, name: field.Name, unexported: field.PkgPath != ""}
-		for _, item := range strings.Split(tag, ",") {
+		var items []string
+		if ok && tag != "" {
+			items = strings.Split(tag, ",")
+		}
+		for _, item := range items {
 			ruleText, message, _ := strings.Cut(item, ";")
 			name, arg, hasArg := strings.Cut(ruleText, "=")
 			info.rules = append(info.rules, fieldRule{name: name, arg: arg, message: message, hasArg: hasArg})
@@ -100,60 +104,149 @@ func fieldsOf(typ reflect.Type) []fieldInfo {
 	return cached.([]fieldInfo)
 }
 
-// Validate validates a struct or a non-nil pointer to a struct.
+// Validate validates a struct or a slice or array of structs.
 func Validate(value any) error { return validate.Validate(value) }
 
 // Validate returns the first validation error in field and tag order.
 func (v *Validator) Validate(value any) error {
-	if f, ok := value.(Validater); ok {
-		return f.Validator()
+	if custom, ok := value.(Validater); ok {
+		return custom.Validator()
 	}
 	x := reflect.ValueOf(value)
 	for x.IsValid() && (x.Kind() == reflect.Pointer || x.Kind() == reflect.Interface) {
 		if x.IsNil() {
-			return errors.New("validate: expected a non-nil struct")
+			return errors.New("validate: expected a non-nil struct or slice")
 		}
 		x = x.Elem()
 	}
-	if !x.IsValid() || x.Kind() != reflect.Struct {
-		return errors.New("validate: expected a struct")
+	if !x.IsValid() || (x.Kind() != reflect.Struct && x.Kind() != reflect.Slice && x.Kind() != reflect.Array) {
+		return errors.New("validate: expected a struct or slice")
 	}
-	for _, field := range fieldsOf(x.Type()) {
-		if field.unexported {
-			return fmt.Errorf("validate: field %s is unexported", field.name)
+	return v.validateValue(reflect.ValueOf(value), "", make(map[visit]bool))
+}
+
+type visit struct {
+	typ reflect.Type
+	ptr uintptr
+}
+
+func (v *Validator) validateValue(value reflect.Value, path string, active map[visit]bool) error {
+	for value.IsValid() && (value.Kind() == reflect.Pointer || value.Kind() == reflect.Interface) {
+		if value.IsNil() {
+			return nil
 		}
-		value := x.Field(field.index)
+		if value.Kind() == reflect.Pointer {
+			key := visit{value.Type(), value.Pointer()}
+			if active[key] {
+				return nil
+			}
+			active[key] = true
+			defer delete(active, key)
+		}
+		if value.CanInterface() {
+			if custom, ok := value.Interface().(Validater); ok {
+				return nestedError(path, custom.Validator())
+			}
+		}
+		value = value.Elem()
+	}
+	if !value.IsValid() {
+		return nil
+	}
+	if value.CanInterface() {
+		if custom, ok := value.Interface().(Validater); ok {
+			return nestedError(path, custom.Validator())
+		}
+	}
+	if value.Kind() == reflect.Struct && value.CanAddr() && value.Addr().CanInterface() {
+		if custom, ok := value.Addr().Interface().(Validater); ok {
+			return nestedError(path, custom.Validator())
+		}
+	}
+	switch value.Kind() {
+	case reflect.Slice, reflect.Array:
+		if value.Kind() == reflect.Slice && !value.IsNil() {
+			key := visit{value.Type(), value.Pointer()}
+			if active[key] {
+				return nil
+			}
+			active[key] = true
+			defer delete(active, key)
+		}
+		for i := 0; i < value.Len(); i++ {
+			if err := v.validateValue(value.Index(i), fmt.Sprintf("%s[%d]", path, i), active); err != nil {
+				return err
+			}
+		}
+		return nil
+	case reflect.Struct:
+	default:
+		return nil
+	}
+	for _, field := range fieldsOf(value.Type()) {
+		fieldPath := field.name
+		if path != "" {
+			fieldPath = path + "." + field.name
+		}
+		if field.unexported {
+			return fmt.Errorf("validate: field %s is unexported", fieldPath)
+		}
+		item := value.Field(field.index)
+		skip := false
 		for _, rule := range field.rules {
 			name, arg, message, hasArg := rule.name, rule.arg, rule.message, rule.hasArg
 			if name == "" {
-				return &FieldError{Field: field.name, Rule: name, Param: arg, Message: message, Err: errors.New("empty rule")}
+				return &FieldError{Field: fieldPath, Rule: name, Param: arg, Message: message, Err: errors.New("empty rule")}
 			}
 			if name == "omitempty" {
 				if hasArg || message != "" {
-					return &FieldError{Field: field.name, Rule: name, Param: arg, Message: message, Err: errors.New("omitempty takes no arguments")}
+					return &FieldError{Field: fieldPath, Rule: name, Param: arg, Message: message, Err: errors.New("omitempty takes no arguments")}
 				}
-				if value.IsZero() {
+				if item.IsZero() {
+					skip = true
 					break
 				}
 				continue
 			}
 			if builtin(name) {
-				valid, err := check(name, arg, hasArg, value)
+				valid, err := check(name, arg, hasArg, item)
 				if err != nil || !valid {
-					return &FieldError{Field: field.name, Rule: name, Param: arg, Message: message, Err: err}
+					return &FieldError{Field: fieldPath, Rule: name, Param: arg, Message: message, Err: err}
 				}
 				continue
 			}
 			fn, ok := v.rules[name]
 			if !ok {
-				return &FieldError{Field: field.name, Rule: name, Param: arg, Message: message, Err: errors.New("unknown rule")}
+				return &FieldError{Field: fieldPath, Rule: name, Param: arg, Message: message, Err: errors.New("unknown rule")}
 			}
-			if err := fn(value.Interface(), arg); err != nil {
-				return &FieldError{Field: field.name, Rule: name, Param: arg, Message: message, Err: err}
+			if err := fn(item.Interface(), arg); err != nil {
+				return &FieldError{Field: fieldPath, Rule: name, Param: arg, Message: message, Err: err}
+			}
+		}
+		if !skip {
+			if err := v.validateValue(item, fieldPath, active); err != nil {
+				return err
 			}
 		}
 	}
 	return nil
+}
+
+func nestedError(path string, err error) error {
+	if err == nil || path == "" {
+		return err
+	}
+	var field *FieldError
+	if errors.As(err, &field) {
+		copy := *field
+		if copy.Field != "" {
+			copy.Field = path + "." + copy.Field
+		} else {
+			copy.Field = path
+		}
+		return &copy
+	}
+	return fmt.Errorf("validate: %s: %w", path, err)
 }
 
 func builtin(name string) bool {

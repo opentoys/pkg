@@ -1,6 +1,6 @@
 # validate
 
-按结构体字段的 `validate` 标签执行校验。`Validate` 和 `Validator.Validate` 接受结构体或非 nil 结构体指针，按字段及规则顺序返回第一个错误；未标记字段不会校验。
+按结构体字段的 `validate` 标签执行校验。`Validate` 和 `Validator.Validate` 接受结构体、切片或数组及其非 nil 指针，按字段及规则顺序返回第一个错误；递归检查导出字段中的结构体和集合元素。
 
 ```go
 import "github.com/opentoys/pkg/runtimex/validate"
@@ -32,7 +32,7 @@ err := validate.Validate(Request{Name: "Ada", Age: 20, Role: "user"})
 
 `gt`、`gte`、`lt` 和 `lte` 支持数字字段；`min` 和 `max` 还支持字符串、切片、数组及 Map，字符串长度按 Unicode 码点计算。数值条件接受整数或小数，比较时保留精度。`oneof` 支持字符串、布尔值及数字，候选值以空格分隔。
 
-除 `required` 和 `omitempty` 外，内置规则会解引用指针；nil 不通过这些规则。未标记的嵌套结构体不会递归校验。标签为 `validate:"-"` 的字段跳过校验。
+除 `required` 和 `omitempty` 外，内置规则会解引用指针；nil 不通过这些规则。嵌套结构体及切片、数组中的结构体会自动递归校验，nil 指针会跳过；标签为 `validate:"-"` 的字段及其子项跳过校验。`omitempty` 在字段为零值时也跳过其子项。循环引用不会重复遍历；普通标量集合元素不会自动套用字段规则。
 
 规则后使用分号设置该规则失败时的错误消息；消息不能包含逗号。例如 `validate:"required;姓名必填"`。错误可通过 `errors.As` 获取 `*validate.FieldError`，其中包含字段名、规则及参数。
 
@@ -98,3 +98,25 @@ err = v.Validate(Input{UserID: "usr_123"})
 示例分别需要导入 `errors`，以及带参数示例中的 `fmt`、`strings`。没有 `=` 和写成 `=` 时，回调收到的 `argument` 都是空字符串；规则可以自行决定是否接受空参数。
 
 结构体字段和标签按 `reflect.Type` 缓存，后续校验会复用解析结果；缓存不保存自定义规则，自定义规则仍属于各自的 `Validator`。缓存会保留已见过的类型，应避免从不可信输入生成无限多种动态结构体类型。
+
+
+## 嵌套结构体和切片
+
+```go
+type User struct {
+    Name string `validate:"required"`
+}
+type Request struct {
+    Owner *User                 // 自动校验非 nil 子结构体
+    Users []User `validate:"min=1"` // 先检查切片长度，再依次校验元素
+    Skip  User   `validate:"-"`     // 跳过该字段和其子字段
+}
+
+err := validate.Validate(Request{Users: []User{{Name: ""}}})
+var field *validate.FieldError
+if errors.As(err, &field) {
+    fmt.Println(field.Field) // Users[0].Name
+}
+```
+
+错误路径使用字段名、`.` 和切片索引；切片作为顶层输入时路径例如 `[0].Name`。嵌套值实现 `Validater` 时会调用其 `Validator` 方法。字段规则仍按原顺序执行，先检查字段自身再检查子项；自定义规则收到原字段值。注册规则应在并发校验前完成。
