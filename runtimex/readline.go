@@ -5,7 +5,18 @@ import (
 	"errors"
 	"io"
 	"strings"
+	"unsafe"
 )
+
+// BytesToString 将 []byte 零拷贝转为 string
+func BytesToString(b []byte) string {
+	return unsafe.String(unsafe.SliceData(b), len(b))
+}
+
+// StringToBytes 将 string 零拷贝转为 []byte
+func StringToBytes(s string) []byte {
+	return unsafe.Slice(unsafe.StringData(s), len(s))
+}
 
 // Readline processes each line until EOF or f returns false. To continue reading
 // after f returns false, pass a *bufio.Reader and continue using that reader.

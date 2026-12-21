@@ -26,10 +26,7 @@ func Decodefile(v any, files ...string) (e error) {
 	return Load(envs, v)
 }
 
-var (
-	durationType = reflect.TypeFor[time.Duration]()
-	enverType    = reflect.TypeFor[Enver]()
-)
+var durationType, enverType = reflect.TypeFor[time.Duration](), reflect.TypeFor[Enver]()
 
 // Enver 自定义环境变量解码接口（建议由指针接收者实现，如 func (e *Enum) Decode(s string) error）
 type Enver interface {
@@ -85,10 +82,8 @@ func Load(envs map[string]string, v any) (e error) {
 		}
 
 		// 3. 按优先级查找配置值：envs map > os.LookupEnv > tag 默认值
-		var (
-			val string
-			ok  bool
-		)
+		// envs[name] || os.LookupEnv(name) || tagdefault
+		var val, ok = "", false
 		if len(envs) > 0 {
 			val, ok = envs[ename]
 		}

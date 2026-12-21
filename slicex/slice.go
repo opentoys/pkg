@@ -14,10 +14,11 @@ func At[T any](lst []T, idx int) (v T) {
 	return lst[idx]
 }
 
-func Fill[T any](lst []T, base T) {
+func Fill[T any](lst []T, base T) []T {
 	for k := range lst {
 		lst[k] = base
 	}
+	return lst
 }
 
 // Filter 过滤切片
