@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/opentoys/pkg/stringx"
 )
 
 func Decode(content []byte, v any) (e error) {
@@ -60,7 +62,7 @@ func Load(envs map[string]string, v any) (e error) {
 			continue
 		}
 
-		ename := strings.ToUpper(cmp.Or(tagName, underscoreName(rt.Field(i).Name)))
+		ename := strings.ToUpper(cmp.Or(tagName, stringx.UnderscoreName(rt.Field(i).Name)))
 
 		// 2. 处理未实现 Enver 的嵌套结构体（指针或值类型）
 		if !implementsEnver(field) {
@@ -204,7 +206,7 @@ func setFieldValue(field reflect.Value, val string) error {
 
 // setSliceValue 动态创建目标切片类型并逐个填充元素，兼容 []int、[]int32、[]time.Duration 及自定义切片类型
 func setSliceValue(field reflect.Value, val string) error {
-	parts := splitAndTrim(val, "|")
+	parts := stringx.Split(val, "|")
 	sliceType := field.Type()
 	elemType := sliceType.Elem()
 	slice := reflect.MakeSlice(sliceType, len(parts), len(parts))
@@ -269,35 +271,4 @@ func setSliceValue(field reflect.Value, val string) error {
 
 	field.Set(slice)
 	return nil
-}
-
-// splitAndTrim 按分隔符拆分并过滤空项（可替换为你原有的 stringx.Split）
-func splitAndTrim(s, sep string) []string {
-	if s == "" {
-		return nil
-	}
-	raw := strings.Split(s, sep)
-	res := make([]string, 0, len(raw))
-	for _, item := range raw {
-		if trimmed := strings.TrimSpace(item); trimmed != "" {
-			res = append(res, trimmed)
-		}
-	}
-	return res
-}
-
-// underscoreName 驼峰转下划线（可替换为你原有的 stringx.UnderscoreName）
-func underscoreName(s string) string {
-	var b strings.Builder
-	for i, r := range s {
-		if r >= 'A' && r <= 'Z' {
-			if i > 0 {
-				b.WriteByte('_')
-			}
-			b.WriteRune(r + ('a' - 'A'))
-		} else {
-			b.WriteRune(r)
-		}
-	}
-	return b.String()
 }
