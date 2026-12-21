@@ -7,6 +7,7 @@ import (
 	"math"
 	"math/big"
 	"reflect"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -18,7 +19,7 @@ type Validater interface {
 }
 
 // Rule returns nil when a value is valid. The argument is the text after '='.
-type Rule func(value any, argument string) error
+type Rule = func(value any, argument string) error
 
 // Validator holds application-defined rules. Register rules before concurrent use.
 type Validator struct{ rules map[string]Rule }
@@ -26,7 +27,7 @@ type Validator struct{ rules map[string]Rule }
 var validate = New()
 
 // New returns a validator with no custom rules.
-func New() *Validator { return &Validator{rules: make(map[string]Rule)} }
+func New() *Validator { return &Validator{rules: base} }
 
 // Register adds a custom rule; built-in names cannot be replaced.
 func (v *Validator) Register(name string, rule Rule) error {
@@ -257,6 +258,27 @@ func builtin(name string) bool {
 	return false
 }
 
+var regstore sync.Map
+var base = map[string]Rule{
+	"regexp": func(value any, argument string) (e error) {
+		v, ok := value.(string)
+		if !ok {
+			return errors.New("only string type use regexp")
+		}
+		regv, ok := regstore.Load(argument)
+		if !ok {
+			if regv, e = regexp.Compile(strings.ReplaceAll(argument, "%2C", ",")); e != nil {
+				return fmt.Errorf("compile %s error: %w", argument, e)
+			}
+			regstore.Store(argument, regv)
+		}
+		if !regv.(*regexp.Regexp).MatchString(v) {
+			return errors.New("don't pass")
+		}
+		return nil
+	},
+}
+
 func check(name, arg string, hasArg bool, value reflect.Value) (bool, error) {
 	if name == "required" {
 		if hasArg {
@@ -303,9 +325,6 @@ func check(name, arg string, hasArg bool, value reflect.Value) (bool, error) {
 		}
 		actual = new(big.Rat).SetFloat64(f)
 	case reflect.String, reflect.Slice, reflect.Array, reflect.Map:
-		if name != "min" && name != "max" {
-			return false, errors.New("comparison requires a numeric field")
-		}
 		n := value.Len()
 		if value.Kind() == reflect.String {
 			n = utf8.RuneCountInString(value.String())
