@@ -60,7 +60,7 @@ func (e *FieldError) Error() string {
 	if e.Err != nil {
 		return fmt.Sprintf("validate: %s %s: %v", e.Field, e.Rule, e.Err)
 	}
-	return fmt.Sprintf("validate: %s failed %s", e.Field, e.Rule)
+	return fmt.Sprintf("validate: %s failed pass %s", e.Field, e.Rule)
 }
 func (e *FieldError) Unwrap() error { return e.Err }
 
