@@ -20,9 +20,19 @@ func Chain(mws ...Middleware) Middleware {
 	}
 }
 
+type prefixHandler struct {
+	prefix  string
+	mux     *http.ServeMux
+	handler http.Handler
+}
+
+func (h *prefixHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	h.handler.ServeHTTP(w, r)
+}
+
 func Prefix(mux *http.ServeMux, prefix string, mws ...Middleware) (sub *http.ServeMux) {
 	sub = http.NewServeMux()
-	mux.Handle(prefix+"/", Chain(mws...)(http.StripPrefix(prefix, sub).ServeHTTP))
+	mux.Handle(prefix+"/", &prefixHandler{prefix: prefix, mux: sub, handler: Chain(mws...)(http.StripPrefix(prefix, sub).ServeHTTP)})
 	return
 }
 

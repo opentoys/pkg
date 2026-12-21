@@ -100,3 +100,18 @@ mux.HandleFunc("POST /users", webx.Wrap(func(ctx context.Context, input CreateUs
 输出为 `string` 时使用 `text/plain`，为 `[]byte` 时自动检测内容类型，为 `io.Reader` 时使用 `application/octet-stream`，其他类型直接编码为 JSON。业务函数返回错误时会以 HTTP 500 返回 `{"code":-1,"msg":"..."}`，其中包含原始错误文本；不要返回不应暴露给客户端的内部信息。
 
 `Request(ctx)` 只能从 `Wrap` 或 `Wrapper` 传给业务函数的 context 中取得原请求；其他 context 会得到空的 `http.Request`。当前实现的原始字符串和字节请求体分支存在限制，建议使用结构体接收 JSON；空请求体也可能被当作无效 JSON。
+
+## 打印已注册路由
+
+```go
+mux := http.NewServeMux()
+mux.HandleFunc("GET /users/{id}", handler)
+api := webx.Prefix(mux, "/api")
+api.HandleFunc("POST /users", handler)
+
+if err := webx.PrintRoutes(os.Stdout, mux); err != nil { // 输出 GET /users/{id} 和 POST /api/users
+    log.Print(err)
+}
+```
+
+`PrintRoutes` 必须在路由注册结束后调用，不能与注册操作并发。它通过反射读取 Go 标准库的私有路由树，不支持 `GODEBUG=httpmuxgo121=1`；标准库内部结构变更可能导致不兼容。通过 `Prefix` 创建的子路由会递归展开并拼接完整前缀；其他方式包装的子路由无法自动展开。
