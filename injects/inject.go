@@ -565,12 +565,7 @@ func (g *Graph) Objects() []*Object {
 }
 
 // fork github.com/facebookgo/structtag
-
-var (
-	injectOnly    = &tag{}
-	injectPrivate = &tag{Private: true}
-	injectInline  = &tag{Inline: true}
-)
+var injectOnly, injectPrivate, injectInline = &tag{}, &tag{Private: true}, &tag{Inline: true}
 
 type tag struct {
 	Name    string

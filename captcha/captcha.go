@@ -385,11 +385,7 @@ func builtinContains(s Shape, x, y int) bool {
 	return false
 }
 
-var (
-	pentagonPoints = polygonPoints(5, false)
-	hexagonPoints  = polygonPoints(6, false)
-	starPoints     = polygonPoints(5, true)
-)
+var pentagonPoints, hexagonPoints, starPoints = polygonPoints(5, false), polygonPoints(6, false), polygonPoints(5, true)
 
 func polygonPoints(sides int, star bool) [][2]float64 {
 	n := sides

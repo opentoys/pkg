@@ -51,11 +51,7 @@ func New() (b uuid) {
 }
 
 // v7 状态：用于保证同一毫秒内单调递增
-var (
-	v7Mu      sync.Mutex
-	v7LastMs  int64
-	v7RandSeq uint64 // 跨版本位和变体位编码的单调序列
-)
+var v7Mu, v7LastMs, v7RandSeq = sync.Mutex{}, int64(0), uint64(0) // 跨版本位和变体位编码的单调序列
 
 func Newv7String() string {
 	return Newv7().String()

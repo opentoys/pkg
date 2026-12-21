@@ -9,13 +9,9 @@ import (
 )
 
 var (
-	dunno     = []byte("???")
-	centerDot = []byte("·")
-	dot       = []byte(".")
-	slash     = []byte("/")
-
-	cache       sync.Map // PC -> Frame
-	sourceCache sync.Map // File -> Source Lines
+	dunno, centerDot, dot, slash = []byte("???"), []byte("·"), []byte("."), []byte("/")
+	cache                        sync.Map // PC -> Frame
+	sourceCache                  sync.Map // File -> Source Lines
 )
 
 // caller 获取当前调用栈的所有 PC。

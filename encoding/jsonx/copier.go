@@ -75,11 +75,7 @@ type structPlan struct {
 	fields []fieldPlan
 }
 
-var (
-	planCache   sync.Map
-	cacheHits   atomic.Uint64
-	cacheMisses atomic.Uint64
-)
+var planCache, cacheHits, cacheMisses = sync.Map{}, atomic.Uint64{}, atomic.Uint64{}
 
 type CacheStats struct {
 	Hits    uint64
