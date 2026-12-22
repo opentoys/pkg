@@ -5,7 +5,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
 )
 
 // 洋葱中间件组件
@@ -180,4 +185,26 @@ func (f Wrapper[I, O]) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		_ = Encode(w, v)
 	}
+}
+
+func Shutdown(srv *http.Server, timeout time.Duration, fn func(context.Context)) {
+	// 监听到终止信号
+	ch := make(chan os.Signal, 1)
+	signal.Notify(ch, syscall.SIGINT, syscall.SIGTERM)
+	defer signal.Stop(ch)
+	<-ch
+
+	// 执行终止，设置终止超时
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+
+	log.Println("shutting down http server...")
+	if err := srv.Shutdown(ctx); err != nil {
+		log.Printf("http shutdown error: %v", err)
+		_ = srv.Close()
+	}
+	if fn != nil {
+		fn(ctx)
+	}
+	log.Println("http server stopped")
 }
