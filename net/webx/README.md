@@ -16,7 +16,7 @@ import (
 
 func main() {
     mux := http.NewServeMux()
-    api := webx.Prefix(mux, "/api") // 注册 /api/，转发时移除 /api
+    api := webx.Prefix(mux, "/api/") // 注册 /api/
 
     api.HandleFunc("GET /users", webx.Chain(webx.Recovery())( // 匹配 GET /api/users
         func(w http.ResponseWriter, r *http.Request) {
@@ -106,7 +106,7 @@ mux.HandleFunc("POST /users", webx.Wrap(func(ctx context.Context, input CreateUs
 ```go
 mux := http.NewServeMux()
 mux.HandleFunc("GET /users/{id}", handler)
-api := webx.Prefix(mux, "/api")
+api := webx.Prefix(mux, "/api/")
 api.HandleFunc("POST /users", handler)
 
 if err := webx.PrintRoutes(os.Stdout, mux); err != nil { // 输出 GET /users/{id} 和 POST /api/users

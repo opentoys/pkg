@@ -13,6 +13,8 @@ import (
 	"time"
 )
 
+type Empty struct{}
+
 // 洋葱中间件组件
 type Middleware func(http.HandlerFunc) http.HandlerFunc
 
@@ -31,13 +33,14 @@ type prefixHandler struct {
 	handler http.Handler
 }
 
-func (h *prefixHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	h.handler.ServeHTTP(w, r)
-}
+func (h *prefixHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) { h.handler.ServeHTTP(w, r) }
 
+// Prefix
+//
+// api := Prefix(mux, "/api/", handler)
 func Prefix(mux *http.ServeMux, prefix string, mws ...Middleware) (sub *http.ServeMux) {
 	sub = http.NewServeMux()
-	mux.Handle(prefix+"/", &prefixHandler{prefix: prefix, mux: sub, handler: Chain(mws...)(http.StripPrefix(prefix, sub).ServeHTTP)})
+	mux.Handle(prefix, &prefixHandler{prefix: prefix, mux: sub, handler: Chain(mws...)(http.StripPrefix(prefix, sub).ServeHTTP)})
 	return
 }
 
@@ -137,28 +140,42 @@ func Request(ctx context.Context) *http.Request {
 	return r.(*http.Request)
 }
 
+var maxBodyBytes int64 = 1 << 20 // 1MB
+func SetMaxBody(n int64)         { maxBodyBytes = n }
+
+var buildParams = true       // 是否自动解析 path/header/query/cookie
+func SetBuildParams(ok bool) { buildParams = ok }
+
 type Wrapper[I any, O any] func(ctx context.Context, in I) (out O, e error)
 
 func (f Wrapper[I, O]) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	var in I
-	if r.Body != nil {
-		// 限制请求体大小
-		buf, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
+	if r.Body != nil && r.Body != http.NoBody {
+		buf, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBodyBytes))
 		if err != nil {
-			http.Error(w, "invalid request body", http.StatusBadRequest)
+			SendError(w, NewErrcode(-1, "invalid request body"))
 			return
 		}
-		switch v := any(in).(type) {
-		case *string:
-			*v = string(buf)
-		case []byte:
-			copy(v, buf)
-		default:
-			// JSON 解析
-			if err = json.Unmarshal(buf, &in); err != nil {
-				http.Error(w, "invalid json", http.StatusBadRequest)
-				return
+		if len(buf) > 0 {
+			switch p := any(&in).(type) {
+			case *string:
+				*p = string(buf)
+			case *[]byte:
+				*p = buf
+			case *Empty:
+			default:
+				if err := json.Unmarshal(buf, &in); err != nil {
+					SendError(w, NewErrcode(-1, "invalid json: "+err.Error()))
+					return
+				}
 			}
+		}
+	}
+
+	if buildParams { // 2. 自动绑定 path / query / header 参数
+		if err := bindRequestParams(r, &in); err != nil {
+			SendError(w, NewErrcode(-1, err.Error()))
+			return
 		}
 	}
 
@@ -167,11 +184,13 @@ func (f Wrapper[I, O]) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		w.WriteHeader(http.StatusInternalServerError)
-		Encode(w, map[string]any{"code": -1, "msg": err.Error()})
+		SendError(w, NewErrcode(-1, err.Error()))
 		return
 	}
 	// 输出响应
 	switch v := any(resp).(type) {
+	case Empty, *Empty:
+		Ok(w)
 	case string:
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		_, _ = io.WriteString(w, v)
@@ -187,7 +206,7 @@ func (f Wrapper[I, O]) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func Shutdown(srv *http.Server, timeout time.Duration, fn func(context.Context)) {
+func Shutdown(srv *http.Server, timeout time.Duration) {
 	// 监听到终止信号
 	ch := make(chan os.Signal, 1)
 	signal.Notify(ch, syscall.SIGINT, syscall.SIGTERM)
@@ -202,9 +221,6 @@ func Shutdown(srv *http.Server, timeout time.Duration, fn func(context.Context))
 	if err := srv.Shutdown(ctx); err != nil {
 		log.Printf("http shutdown error: %v", err)
 		_ = srv.Close()
-	}
-	if fn != nil {
-		fn(ctx)
 	}
 	log.Println("http server stopped")
 }
