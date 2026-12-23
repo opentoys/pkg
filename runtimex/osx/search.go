@@ -10,16 +10,27 @@ import (
 
 // SearchOptions 文件搜索配置
 type SearchOptions struct {
-	Recursive    bool     // 是否递归搜索子目录
-	IgnoreCase   bool     // 是否忽略大小写
-	MatchPath    bool     // 是否按照相对路径匹配
-	IgnoreHidden bool     // 是否忽略隐藏文件和目录
-	IncludeDirs  bool     // 是否包含目录
-	Limit        int      // 最大返回数量，0 表示不限制
-	Exclude      []string // 排除规则，支持 Glob
+	Flags   SearchFlag // 组合开关：OpRecursive | OpIgnoreCase
+	Limit   int        // 最大返回数量，0 表示不限制
+	Exclude []string   // 排除规则，支持 Glob
 }
 
+type SearchFlag uint8
+
+const (
+	OpRecursive    SearchFlag = 1
+	OpIgnoreCase              = 1 << 1
+	OpMatchPath               = 1 << 2
+	OpIgnoreHidden            = 1 << 3
+	OpIncludeDirs             = 1 << 4
+	OpLimit                   = 1 << 5
+)
+
 var ErrSearchLimit = errors.New("search limit reached")
+
+func (f SearchFlag) Has(flag SearchFlag) bool {
+	return f&flag != 0
+}
 
 // SearchFile 高级文件搜索
 //
@@ -74,7 +85,7 @@ func SearchFile(root string, pattern string, opts SearchOptions) ([]string, erro
 	}
 
 	// 大小写处理
-	if opts.IgnoreCase {
+	if opts.Flags.Has(OpIgnoreCase) {
 		pattern = strings.ToLower(pattern)
 		for i := range excludes {
 			excludes[i] = strings.ToLower(excludes[i])
@@ -84,7 +95,7 @@ func SearchFile(root string, pattern string, opts SearchOptions) ([]string, erro
 	var results []string
 	// 获取匹配目标
 	getTarget := func(path, name string) (string, error) {
-		if !opts.MatchPath {
+		if !opts.Flags.Has(OpMatchPath) {
 			return name, nil
 		}
 		rel, err := filepath.Rel(root, path)
@@ -100,7 +111,7 @@ func SearchFile(root string, pattern string, opts SearchOptions) ([]string, erro
 		if err != nil {
 			return false, err
 		}
-		if opts.IgnoreCase {
+		if opts.Flags.Has(OpIgnoreCase) {
 			target = strings.ToLower(target)
 		}
 		return filepath.Match(p, target)
@@ -133,8 +144,8 @@ func SearchFile(root string, pattern string, opts SearchOptions) ([]string, erro
 	process := func(path string, d os.DirEntry) error {
 		name := d.Name()
 		// 忽略隐藏文件
-		if opts.IgnoreHidden && strings.HasPrefix(name, ".") {
-			if d.IsDir() && opts.Recursive {
+		if opts.Flags.Has(OpIgnoreHidden) && strings.HasPrefix(name, ".") {
+			if d.IsDir() && opts.Flags.Has(OpRecursive) {
 				return filepath.SkipDir
 			}
 			return nil
@@ -145,14 +156,14 @@ func SearchFile(root string, pattern string, opts SearchOptions) ([]string, erro
 			return err
 		}
 		if excluded {
-			if d.IsDir() && opts.Recursive {
+			if d.IsDir() && opts.Flags.Has(OpRecursive) {
 				return filepath.SkipDir
 			}
 			return nil
 		}
 		// 目录处理
 		if d.IsDir() {
-			if !opts.IncludeDirs {
+			if !opts.Flags.Has(OpIncludeDirs) {
 				return nil
 			}
 		} else {
@@ -181,7 +192,7 @@ func SearchFile(root string, pattern string, opts SearchOptions) ([]string, erro
 	}
 
 	// 非递归搜索
-	if !opts.Recursive {
+	if !opts.Flags.Has(OpRecursive) {
 		entries, err := os.ReadDir(root)
 		if err != nil {
 			return nil, err
