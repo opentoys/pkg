@@ -3,34 +3,34 @@ package stringx
 // PadLeft 从左填充字符串到指定字节长度（不是字符长度）。
 // pad 不能为空，否则 panic。
 func PadLeft(s, pad string, n int) string {
-	need := n - len(s)
+	srr := []rune(s)
+	need := n - len(srr)
 	if need <= 0 || pad == "" {
 		return s
 	}
-
-	bs := make([]byte, n)
-	copyPad(bs, pad, need)
-	copy(bs[need:], s)
+	bs := make([]rune, n)
+	copyPad(bs, []rune(pad), need)
+	copy(bs[need:], srr)
 	return string(bs)
 }
 
 // PadRight 从右填充字符串到指定字节长度（不是字符长度）。
 // pad 不能为空，否则 panic。
 func PadRight(s, pad string, n int) string {
-	need := n - len(s)
+	srr := []rune(s)
+	need := n - len(srr)
 	if need <= 0 || pad == "" {
 		return s
 	}
-
-	bs := make([]byte, n)
-	copy(bs, s)
-	copyPad(bs[len(s):], pad, need)
+	bs := make([]rune, n)
+	copy(bs, srr)
+	copyPad(bs[len(srr):], []rune(pad), need)
 	return string(bs)
 }
 
 // copyPad 将 pad 重复填充到 bs 的前 need 个字节。
 // 调用者必须保证 len(bs) >= need 且 pad 非空。
-func copyPad(bs []byte, pad string, need int) {
+func copyPad(bs []rune, pad []rune, need int) {
 	if need <= 0 {
 		return
 	}
