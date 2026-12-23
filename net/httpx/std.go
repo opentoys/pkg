@@ -2,6 +2,7 @@ package httpx
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"encoding/xml"
@@ -11,322 +12,533 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/url"
-	"path"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 )
 
+// HTTPError 表示非 2xx HTTP 响应错误
+type HTTPError struct {
+	StatusCode int
+	Status     string
+	Body       []byte
+}
+
+func (e *HTTPError) Error() string {
+	return fmt.Sprintf("http error: status=%s, body=%s", e.Status, string(e.Body))
+}
+
+// File 描述单个 Multipart 上传文件
+type File struct {
+	FieldName string    // 表单字段名，默认 "file"
+	FileName  string    // 文件名（必填，否则服务端可能无法识别为文件）
+	Reader    io.Reader // 文件内容流（与 Content 二选一，若实现 io.Closer 会在写入后自动关闭）
+	Content   []byte    // 文件字节内容
+}
+
+// Request 定义单次 HTTP 请求的链式操作接口
 type Request interface {
-	R() Request
 	BeforeRequest(func(*http.Request) error) Request
 	AfterResponse(func(*http.Response) error) Request
 
 	SetHeader(k, v string) Request
+	AddHeader(k, v string) Request
 	SetHeaders(headers map[string]string) Request
+	SetQueryParam(k, v string) Request
+	SetQueryParams(qs map[string]string) Request
+
 	SetBody(v any) Request
 	SetJSON(v any) Request
 	SetXML(v any) Request
 	SetFormData(data map[string]string) Request
 	SetMultipart(v any) Request
 	SetResult(v any) Request
-	SetQueryParam(k, v string) Request
-	SetQueryParams(qs map[string]string) Request
+	IgnoreStatusError() Request
 
-	Do(ctx context.Context, method string, url string) (buf []byte, e error)
-	Response(ctx context.Context, method string, url string) (resp *http.Response, e error)
-	Get(ctx context.Context, url string) ([]byte, error)
-	Post(ctx context.Context, url string) ([]byte, error)
+	Do(ctx context.Context, method, rawURL string) ([]byte, error)
+	Response(ctx context.Context, method, rawURL string) (*http.Response, error)
+	Get(ctx context.Context, rawURL string) ([]byte, error)
+	Post(ctx context.Context, rawURL string) ([]byte, error)
+	Download(ctx context.Context, method, rawURL, dstPath string) (int64, error)
 }
 
 type Logger interface {
 	Infof(ctx context.Context, msg string, keyvals ...any)
 }
 
-type Option func(*client)
+type Option func(*Client)
 
 func WithClient(hc *http.Client) Option {
-	return func(c *client) {
-		c.c = hc
-	}
-}
-
-func WithLogger(log Logger) Option {
-	return func(s *client) {
-		s.log = log
-	}
-}
-
-type request struct {
-	body   any
-	result any
-	header http.Header
-	qs     url.Values
-	base   string
-}
-
-type client struct {
-	c      *http.Client
-	log    Logger
-	r      *request
-	before []func(*http.Request) error
-	after  []func(*http.Response) error
-}
-
-func New(ops ...Option) *client {
-	s := &client{
-		c: &http.Client{},
-		r: &request{header: http.Header{}, qs: url.Values{}},
-	}
-	for _, v := range ops {
-		v(s)
-	}
-
-	return s
-}
-
-func (s *client) BeforeRequest(fn func(*http.Request) error) Request {
-	s.before = append(s.before, fn)
-	return s
-}
-
-func (s *client) AfterResponse(fn func(*http.Response) error) Request {
-	s.after = append(s.after, fn)
-	return s
-}
-
-func (s *client) R() Request {
-	var c = &client{
-		c:      s.c,
-		log:    s.log,
-		before: append([]func(*http.Request) error(nil), s.before...),
-		after:  append([]func(*http.Response) error(nil), s.after...),
-		r: &request{
-			header: http.Header{},
-			qs:     url.Values{},
-			base:   s.r.base,
-		},
-	}
-
-	for k, vs := range s.r.header {
-		for _, v := range vs {
-			c.r.header.Add(k, v)
+	return func(c *Client) {
+		if hc != nil {
+			c.hc = hc
 		}
 	}
+}
 
-	for k, vs := range s.r.qs {
-		for _, v := range vs {
-			c.r.qs.Add(k, v)
+func WithTimeout(d time.Duration) Option {
+	return func(c *Client) {
+		if d > 0 {
+			c.hc.Timeout = d
+		}
+	}
+}
+
+func WithBaseURL(baseURL string) Option {
+	return func(c *Client) {
+		c.baseURL = strings.TrimSpace(baseURL)
+	}
+}
+
+func WithLogger(log Logger) Option { return func(c *Client) { c.log = log } }
+func WithMaxBody(n int64) Option   { return func(c *Client) { c.maxBodySize = n } }
+
+func WithDefaultHeader(k, v string) Option { return func(c *Client) { c.header.Set(k, v) } }
+
+func WithDefaultHeaders(headers map[string]string) Option {
+	return func(c *Client) {
+		for k, v := range headers {
+			c.header.Set(k, v)
+		}
+	}
+}
+
+func WithBeforeRequest(fn func(*http.Request) error) Option {
+	return func(c *Client) {
+		if fn != nil {
+			c.before = append(c.before, fn)
+		}
+	}
+}
+
+func WithAfterResponse(fn func(*http.Response) error) Option {
+	return func(c *Client) {
+		if fn != nil {
+			c.after = append(c.after, fn)
+		}
+	}
+}
+
+// Client 线程安全的全局 HTTP 客户端配置容器
+type Client struct {
+	hc          *http.Client
+	log         Logger
+	baseURL     string
+	header      http.Header
+	qs          url.Values
+	before      []func(*http.Request) error
+	after       []func(*http.Response) error
+	maxBodySize int64
+}
+
+// New 创建线程安全的 Client 实例（默认超时 30s）
+func New(ops ...Option) *Client {
+	c := &Client{
+		hc:     &http.Client{Timeout: 30 * time.Second},
+		header: make(http.Header),
+		qs:     make(url.Values),
+	}
+	for _, op := range ops {
+		if op != nil {
+			op(c)
 		}
 	}
 	return c
 }
 
-func (s *client) SetHeader(k, v string) Request {
-	s.r.header.Add(k, v)
-	return s
-}
-
-func (s *client) SetHeaders(data map[string]string) Request {
-	for k, v := range data {
-		s.r.header.Add(k, v)
+// R 基于当前 Client 配置派生一个独立的单次 Request 实例（线程安全）
+func (c *Client) R() Request {
+	req := &request{
+		client: c,
+		header: c.header.Clone(),
+		qs:     make(url.Values, len(c.qs)),
+		before: append([]func(*http.Request) error(nil), c.before...),
+		after:  append([]func(*http.Response) error(nil), c.after...),
 	}
-	return s
+	for k, vs := range c.qs {
+		req.qs[k] = append([]string(nil), vs...)
+	}
+	return req
 }
 
-func (s *client) SetBody(v any) Request {
-	s.r.body = v
-	return s
+// 便捷快捷方法：直接通过 Client 发起无状态请求（内部自动派生 R()）
+func (c *Client) Get(ctx context.Context, rawURL string) ([]byte, error) {
+	return c.R().Get(ctx, rawURL)
 }
 
-func (s *client) SetJSON(v any) Request {
-	s.r.header.Add("Content-Type", "application/json")
-	s.r.body = v
-	return s
+func (c *Client) Post(ctx context.Context, rawURL string) ([]byte, error) {
+	return c.R().Post(ctx, rawURL)
 }
 
-func (s *client) SetXML(v any) Request {
-	s.r.header.Add("Content-Type", "text/xml")
-	s.r.body = v
-	return s
+// request 承载单次请求的独立状态
+type request struct {
+	client            *Client
+	body              any
+	result            any
+	header            http.Header
+	qs                url.Values
+	before            []func(*http.Request) error
+	after             []func(*http.Response) error
+	ignoreStatusError bool
+	buildErr          error
 }
 
-func (s *client) SetFormData(data map[string]string) Request {
-	s.r.header.Add("Content-Type", "application/x-www-form-urlencoded")
+func (r *request) BeforeRequest(fn func(*http.Request) error) Request {
+	if fn != nil {
+		r.before = append(r.before, fn)
+	}
+	return r
+}
+
+func (r *request) AfterResponse(fn func(*http.Response) error) Request {
+	if fn != nil {
+		r.after = append(r.after, fn)
+	}
+	return r
+}
+
+func (r *request) SetHeader(k, v string) Request {
+	r.header.Set(k, v)
+	return r
+}
+
+func (r *request) AddHeader(k, v string) Request {
+	r.header.Add(k, v)
+	return r
+}
+
+func (r *request) SetHeaders(headers map[string]string) Request {
+	for k, v := range headers {
+		r.header.Set(k, v)
+	}
+	return r
+}
+
+func (r *request) SetQueryParam(k, v string) Request {
+	r.qs.Add(k, v)
+	return r
+}
+
+func (r *request) SetQueryParams(qs map[string]string) Request {
+	for k, v := range qs {
+		r.qs.Add(k, v)
+	}
+	return r
+}
+
+func (r *request) SetBody(v any) Request {
+	r.body = v
+	return r
+}
+
+func (r *request) SetJSON(v any) Request {
+	r.header.Set("Content-Type", "application/json")
+	r.body = v
+	return r
+}
+
+func (r *request) SetXML(v any) Request {
+	r.header.Set("Content-Type", "text/xml")
+	r.body = v
+	return r
+}
+
+func (r *request) SetFormData(data map[string]string) Request {
+	r.header.Set("Content-Type", "application/x-www-form-urlencoded")
 	qs := url.Values{}
 	for k, v := range data {
 		qs.Add(k, v)
 	}
-	s.r.body = qs.Encode()
-	return s
+	r.body = qs.Encode()
+	return r
 }
 
-func (s *client) SetMultipart(v any) Request {
+// SetMultipart 支持以下入参类型：
+//   - map[string]string：普通文本表单字段
+//   - map[string]io.Reader：文件流映射（key 为字段名，自动以 key 作为文件名）
+//   - File 或 []File：完整文件上传描述结构体
+//   - *multipart.Form：标准库透传表单（同时包含 Value 和 File）
+func (r *request) SetMultipart(v any) Request {
+	if r.buildErr != nil {
+		return r
+	}
+
 	var buf bytes.Buffer
-	var body = multipart.NewWriter(&buf)
+	mw := multipart.NewWriter(&buf)
+
+	writeFileReader := func(fieldName, fileName string, reader io.Reader) error {
+		if reader == nil {
+			return fmt.Errorf("multipart file %q reader is nil", fieldName)
+		}
+		if closer, ok := reader.(io.Closer); ok {
+			defer closer.Close()
+		}
+		fieldName = cmp.Or(fieldName, "file")
+		fw, err := mw.CreateFormFile(fieldName, cmp.Or(fileName, fieldName))
+		if err != nil {
+			return err
+		}
+		_, err = io.Copy(fw, reader)
+		return err
+	}
+
+	writeFileStruct := func(f File) error {
+		if f.Reader != nil {
+			return writeFileReader(f.FieldName, f.FileName, f.Reader)
+		}
+		return writeFileReader(f.FieldName, f.FileName, bytes.NewReader(f.Content))
+	}
+
 	switch vv := v.(type) {
 	case map[string]string:
-		for k, v := range vv {
-			w, _ := body.CreateFormField(k)
-			_, _ = w.Write([]byte(v))
+		for k, val := range vv {
+			if r.buildErr = mw.WriteField(k, val); r.buildErr != nil {
+				return r
+			}
 		}
 	case map[string]io.Reader:
-		for k, v := range vv {
-			w, _ := body.CreateFormField(k)
-			_, _ = io.Copy(w, v)
+		for k, reader := range vv {
+			if r.buildErr = writeFileReader(k, k, reader); r.buildErr != nil {
+				return r
+			}
+		}
+	case File:
+		if r.buildErr = writeFileStruct(vv); r.buildErr != nil {
+			return r
+		}
+	case []File:
+		for _, f := range vv {
+			if r.buildErr = writeFileStruct(f); r.buildErr != nil {
+				return r
+			}
 		}
 	case *multipart.Form:
-		for k, v := range vv.Value {
-			for _, iv := range v {
-				w, _ := body.CreateFormField(k)
-				_, _ = w.Write([]byte(iv))
-			}
-		}
-		for k, v := range vv.File {
-			for _, iv := range v {
-				f, e := iv.Open()
-				if e != nil {
-					continue
+		if vv != nil {
+			for k, vals := range vv.Value {
+				for _, val := range vals {
+					if r.buildErr = mw.WriteField(k, val); r.buildErr != nil {
+						return r
+					}
 				}
-				w, _ := body.CreateFormFile(k, iv.Filename)
-				_, _ = io.Copy(w, f)
-				_ = f.Close()
+			}
+			for k, fhs := range vv.File {
+				for _, fh := range fhs {
+					f, err := fh.Open()
+					if err != nil {
+						r.buildErr = err
+						return r
+					}
+					if r.buildErr = writeFileReader(k, fh.Filename, f); r.buildErr != nil {
+						return r
+					}
+				}
 			}
 		}
+	default:
+		r.buildErr = fmt.Errorf("unsupported multipart payload type: %T", v)
+		return r
 	}
-	_ = body.Close()
-	s.r.header.Add("Content-Type", body.FormDataContentType())
-	s.r.body = &buf
-	return s
-}
 
-func (s *client) SetResult(v any) Request {
-	s.r.result = v
-	return s
-}
-
-func (s *client) SetQueryParam(k, v string) Request {
-	s.r.qs.Add(k, v)
-	return s
-}
-
-func (s *client) SetQueryParams(data map[string]string) Request {
-	for k, v := range data {
-		s.r.qs.Add(k, v)
+	if err := mw.Close(); err != nil {
+		r.buildErr = err
+		return r
 	}
-	return s
+
+	r.header.Set("Content-Type", mw.FormDataContentType())
+	r.body = &buf
+	return r
 }
 
-func (s *client) request(ctx context.Context, method string, url string) (req *http.Request, e error) {
-	defer func() {
-		if e != nil || req == nil {
+func (r *request) SetResult(v any) Request {
+	r.result = v
+	return r
+}
+
+func (r *request) IgnoreStatusError() Request {
+	r.ignoreStatusError = true
+	return r
+}
+
+func (r *request) buildHTTPRequest(ctx context.Context, method string, rawURL string) (req *http.Request, e error) {
+	if r.buildErr != nil {
+		return nil, r.buildErr
+	}
+
+	if r.client.baseURL != "" && !strings.HasPrefix(rawURL, "http://") && !strings.HasPrefix(rawURL, "https://") {
+		rawURL, e = url.JoinPath(r.client.baseURL, rawURL)
+		if e != nil {
 			return
 		}
-		req.Header = s.r.header.Clone()
+	}
+
+	var bodyReader io.Reader
+	if r.body != nil {
+		switch vv := r.body.(type) {
+		case io.Reader:
+			bodyReader = vv
+		case []byte:
+			bodyReader = bytes.NewReader(vv)
+		case string:
+			bodyReader = strings.NewReader(vv)
+		default:
+			var buf []byte
+			if strings.Contains(r.header.Get("Content-Type"), "xml") {
+				buf, e = xml.Marshal(r.body)
+			} else {
+				if r.header.Get("Content-Type") == "" {
+					r.header.Set("Content-Type", "application/json")
+				}
+				buf, e = json.Marshal(r.body)
+			}
+			if e != nil {
+				return
+			}
+			bodyReader = bytes.NewReader(buf)
+		}
+	}
+
+	req, e = http.NewRequestWithContext(ctx, method, rawURL, bodyReader)
+	if e != nil {
+		return
+	}
+
+	req.Header = r.header.Clone()
+	if len(r.qs) > 0 {
 		qs := req.URL.Query()
-		for k, values := range s.r.qs {
+		for k, values := range r.qs {
 			for _, value := range values {
 				qs.Add(k, value)
 			}
 		}
 		req.URL.RawQuery = qs.Encode()
-	}()
-	if s.r.base != "" && !strings.HasPrefix(url, "http") {
-		url = path.Join(s.r.base, url)
-	}
-	if s.r.body == nil {
-		req, e = http.NewRequestWithContext(ctx, method, url, nil)
-		return
-	}
-	switch vv := s.r.body.(type) {
-	case *strings.Reader:
-		req, e = http.NewRequestWithContext(ctx, method, url, vv)
-	case *bytes.Buffer:
-		req, e = http.NewRequestWithContext(ctx, method, url, vv)
-	case []byte:
-		req, e = http.NewRequestWithContext(ctx, method, url, bytes.NewBuffer(vv))
-	case io.Reader:
-		req, e = http.NewRequestWithContext(ctx, method, url, vv)
-	case string:
-		req, e = http.NewRequestWithContext(ctx, method, url, bytes.NewBufferString(vv))
-	default:
-		var buf []byte
-		if strings.Contains(s.r.header.Get("Content-Type"), "xml") {
-			buf, e = xml.Marshal(s.r.body)
-			if e != nil {
-				return
-			}
-			req, e = http.NewRequestWithContext(ctx, method, url, bytes.NewBuffer(buf))
-			return
-		}
-		buf, e = json.Marshal(s.r.body)
-		if e != nil {
-			return
-		}
-		req, e = http.NewRequestWithContext(ctx, method, url, bytes.NewBuffer(buf))
 	}
 	return
 }
 
-func (s *client) Do(ctx context.Context, method string, url string) (buf []byte, e error) {
-	resp, e := s.Response(ctx, method, url)
+// Response 发起请求并返回原始 *http.Response（调用方负责关闭 resp.Body）
+func (r *request) Response(ctx context.Context, method string, rawURL string) (resp *http.Response, e error) {
+	req, e := r.buildHTTPRequest(ctx, method, rawURL)
 	if e != nil {
-		return nil, e
-	}
-	defer resp.Body.Close()
-	buf, e = io.ReadAll(resp.Body)
-	if e != nil || s.r.result == nil {
 		return
 	}
-	if strings.Contains(resp.Header.Get("Content-Type"), "xml") {
-		e = xml.Unmarshal(buf, s.r.result)
-	} else {
-		e = json.Unmarshal(buf, s.r.result)
-	}
-	return
-}
 
-// Response returns a response whose body must be closed by the caller.
-func (s *client) Response(ctx context.Context, method string, url string) (resp *http.Response, e error) {
-	req, e := s.request(ctx, method, url)
-	if e != nil {
-		return nil, e
-	}
-	for _, fn := range s.before {
+	for _, fn := range r.before {
 		if e = fn(req); e != nil {
 			if req.Body != nil {
-				req.Body.Close()
+				_ = req.Body.Close()
 			}
-			return nil, e
+			return
 		}
 	}
 	start := time.Now()
-	resp, e = s.c.Do(req)
-	if s.log != nil {
+	resp, e = r.client.hc.Do(req)
+	if r.client.log != nil {
 		code := 0
 		if resp != nil {
 			code = resp.StatusCode
 		}
-		s.log.Infof(ctx, "http response: %+v", map[string]any{"method": req.Method, "code": code, "time": time.Since(start)})
+		r.client.log.Infof(ctx, "http response",
+			"method", req.Method,
+			"url", req.URL.String(),
+			"code", code,
+			"duration", time.Since(start),
+		)
 	}
 	if e != nil {
-		if errors.Is(e, context.DeadlineExceeded) {
-			e = fmt.Errorf("请求接口超时: %w", e)
-		}
-		return resp, e
+		return
 	}
-	for _, fn := range s.after {
+	for _, fn := range r.after {
 		if e = fn(resp); e != nil {
-			resp.Body.Close()
-			return nil, e
+			_ = resp.Body.Close()
+			return
 		}
 	}
 	return resp, nil
 }
 
-func (s *client) Get(ctx context.Context, url string) ([]byte, error) {
-	return s.Do(ctx, http.MethodGet, url)
+// Do 发起请求，读取完整响应体，校验状态码并按需反序列化到 SetResult 指定的对象
+func (r *request) Do(ctx context.Context, method string, rawURL string) (buf []byte, e error) {
+	resp, e := r.Response(ctx, method, rawURL)
+	if e != nil {
+		return
+	}
+	defer resp.Body.Close()
+	buf, e = io.ReadAll(resp.Body)
+	if e != nil {
+		return
+	}
+	if !r.ignoreStatusError && (resp.StatusCode < 200 || resp.StatusCode >= 300) {
+		return buf, &HTTPError{StatusCode: resp.StatusCode, Status: resp.Status, Body: buf}
+	}
+	if r.result == nil || len(buf) == 0 {
+		return buf, nil
+	}
+	if strings.Contains(resp.Header.Get("Content-Type"), "xml") {
+		e = xml.Unmarshal(buf, r.result)
+	} else {
+		e = json.Unmarshal(buf, r.result)
+	}
+	return
 }
 
-func (s *client) Post(ctx context.Context, url string) ([]byte, error) {
-	return s.Do(ctx, http.MethodPost, url)
+// DownloadWriter 流式读取响应体并直接写入 dst（不将完整文件加载到内存）
+func (r *request) DownloadWriter(ctx context.Context, method string, rawURL string, dst io.Writer) (n int64, e error) {
+	if dst == nil {
+		return 0, errors.New("download destination writer is nil")
+	}
+	resp, e := r.Response(ctx, method, rawURL)
+	if e != nil {
+		return
+	}
+	defer resp.Body.Close()
+	if !r.ignoreStatusError && (resp.StatusCode < 200 || resp.StatusCode >= 300) {
+		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, r.client.maxBodySize))
+		return 0, &HTTPError{StatusCode: resp.StatusCode, Status: resp.Status, Body: errBody}
+	}
+	return io.Copy(dst, resp.Body)
+}
+
+func (r *request) Get(ctx context.Context, rawURL string) ([]byte, error) {
+	return r.Do(ctx, http.MethodGet, rawURL)
+}
+
+func (r *request) Post(ctx context.Context, rawURL string) ([]byte, error) {
+	return r.Do(ctx, http.MethodPost, rawURL)
+}
+
+// Download 流式下载响应体并原子写入本地文件 destPath（失败时自动清理临时文件）
+func (r *request) Download(ctx context.Context, method, rawURL, destPath string) (n int64, e error) {
+	if destPath == "" {
+		return 0, errors.New("download destination path is empty")
+	}
+	dir := filepath.Dir(destPath)
+	if e := os.MkdirAll(dir, 0o755); e != nil {
+		return 0, fmt.Errorf("create download dir: %w", e)
+	}
+	tmpFile, e := os.CreateTemp(dir, filepath.Base(destPath)+".*.tmp")
+	if e != nil {
+		return 0, fmt.Errorf("create temp download file: %w", e)
+	}
+	tmpName := tmpFile.Name()
+	// 确保任何失败路径都关闭并删除临时文件
+	committed := false
+	defer func() {
+		if !committed {
+			_ = tmpFile.Close()
+			_ = os.Remove(tmpName)
+		}
+	}()
+	n, e = r.DownloadWriter(ctx, method, rawURL, tmpFile)
+	if e != nil {
+		return
+	}
+	if e := tmpFile.Close(); e != nil {
+		return 0, fmt.Errorf("close temp download file: %w", e)
+	}
+	if e := os.Rename(tmpName, destPath); e != nil {
+		return 0, fmt.Errorf("rename temp file to destination: %w", e)
+	}
+	committed = true
+	return
 }
