@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/opentoys/pkg/runtimex"
 	"github.com/opentoys/pkg/stringx"
 )
 
@@ -63,6 +64,7 @@ func TestDecodefile(t *testing.T) {
 	fmt.Printf("%+v\n", config)
 	fmt.Printf("%+v\n", config.Data)
 	fmt.Printf("%+v\n", config.Brr)
+	fmt.Printf("%+v\n", *config.Value2)
 	if config.Password != "file-value" || config.Value != "asd1111" || config.OtherWill != 123 {
 		t.Fatal(config)
 	}
@@ -70,7 +72,7 @@ func TestDecodefile(t *testing.T) {
 
 type enum []string
 
-func (e *enum) Decode(s string) (err error) {
-	*e = stringx.Split(s, "|")
+func (e *enum) UnmarshalText(s []byte) (err error) {
+	*e = stringx.Split(runtimex.BytesToString(s), "|")
 	return
 }

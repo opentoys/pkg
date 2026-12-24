@@ -2,6 +2,7 @@ package env
 
 import (
 	"cmp"
+	"encoding"
 	"errors"
 	"fmt"
 	"os"
@@ -10,8 +11,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/opentoys/pkg/runtimex"
 	"github.com/opentoys/pkg/stringx"
 )
+
+var s2b = runtimex.StringToBytes
 
 func Decode(content []byte, v any) (e error) {
 	var envs = make(map[string]string)
@@ -26,12 +30,7 @@ func Decodefile(v any, files ...string) (e error) {
 	return Load(envs, v)
 }
 
-var durationType, enverType = reflect.TypeFor[time.Duration](), reflect.TypeFor[Enver]()
-
-// Enver 自定义环境变量解码接口（建议由指针接收者实现，如 func (e *Enum) Decode(s string) error）
-type Enver interface {
-	Decode(s string) error
-}
+var durationType, enverType = reflect.TypeFor[time.Duration](), reflect.TypeFor[encoding.TextUnmarshaler]()
 
 // Load 从 envs 映射、系统环境变量及结构体 tag 默认值中加载配置到结构体指针 v
 func Load(envs map[string]string, v any) (e error) {
@@ -129,7 +128,7 @@ func setFieldValue(field reflect.Value, val string) error {
 			if field.IsNil() {
 				field.Set(reflect.New(field.Type().Elem()))
 			}
-			return field.Interface().(Enver).Decode(val)
+			return field.Interface().(encoding.TextUnmarshaler).UnmarshalText(s2b(val))
 		}
 		if field.IsNil() {
 			field.Set(reflect.New(field.Type().Elem()))
@@ -139,12 +138,12 @@ func setFieldValue(field reflect.Value, val string) error {
 
 	// 2. 优先检查值字段或其指针是否实现了 Enver 接口（如 Enum / 自定义结构体）
 	if field.Type().Implements(enverType) {
-		return field.Interface().(Enver).Decode(val)
+		return field.Interface().(encoding.TextUnmarshaler).UnmarshalText(s2b(val))
 	}
 	if field.CanAddr() {
 		ptrVal := field.Addr()
-		if decoder, ok := ptrVal.Interface().(Enver); ok {
-			return decoder.Decode(val)
+		if decoder, ok := ptrVal.Interface().(encoding.TextUnmarshaler); ok {
+			return decoder.UnmarshalText(s2b(val))
 		}
 	}
 
@@ -211,8 +210,8 @@ func setSliceValue(field reflect.Value, val string) error {
 
 		// 支持切片元素本身实现了 Enver
 		if elem.CanAddr() {
-			if decoder, ok := elem.Addr().Interface().(Enver); ok {
-				if err := decoder.Decode(part); err != nil {
+			if decoder, ok := elem.Addr().Interface().(encoding.TextUnmarshaler); ok {
+				if err := decoder.UnmarshalText(s2b(part)); err != nil {
 					return err
 				}
 				continue
