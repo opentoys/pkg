@@ -91,7 +91,10 @@ func getBindMeta(rt reflect.Type) *bindStructMeta {
 	return actual.(*bindStructMeta)
 }
 
-func bindRequestParams(r *http.Request, target any) error {
+// 自动解析非 body 的参数
+//
+// value = cookie || header || query || path
+func ParseRequestParams(r *http.Request, target any) error {
 	rv := reflect.ValueOf(target)
 	if rv.Kind() != reflect.Ptr || rv.IsNil() {
 		return nil

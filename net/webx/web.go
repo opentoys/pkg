@@ -3,7 +3,6 @@ package webx
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"io"
 	"log"
 	"net/http"
@@ -11,7 +10,12 @@ import (
 	"os/signal"
 	"syscall"
 	"time"
+
+	"github.com/opentoys/pkg/runtimex"
 )
+
+var b2s = runtimex.StringToBytes
+var s2b = runtimex.StringToBytes
 
 type Empty struct{}
 
@@ -44,25 +48,6 @@ func Prefix(mux *http.ServeMux, prefix string, mws ...Middleware) (sub *http.Ser
 	return
 }
 
-// 默认中间件
-func Recovery() Middleware {
-	return func(next http.HandlerFunc) http.HandlerFunc {
-		return func(w http.ResponseWriter, r *http.Request) {
-			defer func() {
-				if i := recover(); i != nil {
-					err, ok := i.(error)
-					if !ok {
-						SendError(w, fmt.Errorf("webx recovery any: %v", i))
-						return
-					}
-					SendError(w, fmt.Errorf("webx recovery error: %w", err))
-				}
-			}()
-			next(w, r)
-		}
-	}
-}
-
 // 错误处理
 type Errcode struct {
 	Code int32  `json:"code"`
@@ -76,11 +61,6 @@ func (e *Errcode) Error() string { return e.Msg }
 func (e *Errcode) Is(target error) bool {
 	t, ok := target.(*Errcode)
 	return ok && e.Code == t.Code
-}
-
-func ParseJsonBody(r *http.Request, v any) (e error) {
-	defer r.Body.Close()
-	return json.NewDecoder(r.Body).Decode(v)
 }
 
 // http 方法
@@ -126,6 +106,12 @@ var Encode = func(w http.ResponseWriter, v any) (e error) {
 	return enc.Encode(v)
 }
 
+var Decode = func(buf []byte, v any) (e error) { return json.Unmarshal(buf, v) }
+
+// 自动解析 path/header/query/cookie
+//
+// SetBuildParams(false) 关闭解析
+// SetMaxBody(1<<20) 调整最大 body 解析
 func Wrap[I any, O any](fn func(context.Context, I) (O, error)) http.HandlerFunc {
 	return Wrapper[I, O](fn).ServeHTTP
 }
@@ -140,18 +126,14 @@ func Request(ctx context.Context) *http.Request {
 	return r.(*http.Request)
 }
 
-var maxBodyBytes int64 = 1 << 20 // 1MB
-func SetMaxBody(n int64)         { maxBodyBytes = n }
-
-var buildParams = true       // 是否自动解析 path/header/query/cookie
-func SetBuildParams(ok bool) { buildParams = ok }
+var BuildRequestParams = true // Wrappeer 否自动解析 path/header/query/cookie
 
 type Wrapper[I any, O any] func(ctx context.Context, in I) (out O, e error)
 
 func (f Wrapper[I, O]) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	var in I
 	if r.Body != nil && r.Body != http.NoBody {
-		buf, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBodyBytes))
+		buf, err := io.ReadAll(r.Body)
 		if err != nil {
 			SendError(w, NewErrcode(-1, "invalid request body"))
 			return
@@ -164,7 +146,7 @@ func (f Wrapper[I, O]) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				*p = buf
 			case *Empty:
 			default:
-				if err := json.Unmarshal(buf, &in); err != nil {
+				if err := Decode(buf, &in); err != nil {
 					SendError(w, NewErrcode(-1, "invalid json: "+err.Error()))
 					return
 				}
@@ -172,8 +154,8 @@ func (f Wrapper[I, O]) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if buildParams { // 2. 自动绑定 path / query / header 参数
-		if err := bindRequestParams(r, &in); err != nil {
+	if BuildRequestParams { // 2. 自动绑定 path / query / header 参数
+		if err := ParseRequestParams(r, &in); err != nil {
 			SendError(w, NewErrcode(-1, err.Error()))
 			return
 		}
