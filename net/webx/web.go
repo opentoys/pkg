@@ -14,7 +14,7 @@ import (
 	"github.com/opentoys/pkg/runtimex"
 )
 
-var b2s = runtimex.StringToBytes
+var b2s = runtimex.BytesToString
 var s2b = runtimex.StringToBytes
 
 type Empty struct{}
@@ -141,7 +141,7 @@ func (f Wrapper[I, O]) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if len(buf) > 0 {
 			switch p := any(&in).(type) {
 			case *string:
-				*p = string(buf)
+				*p = b2s(buf)
 			case *[]byte:
 				*p = buf
 			case *Empty:
