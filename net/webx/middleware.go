@@ -26,7 +26,7 @@ func Recovery() Middleware {
 					SendError(w, fmt.Errorf("webx recovery error: %w", err))
 				}
 			}()
-			next(w, r)
+			next(w, r.WithContext(WithStore(r.Context())))
 		}
 	}
 }
