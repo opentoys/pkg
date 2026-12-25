@@ -7,6 +7,13 @@ import (
 
 type ctxstore struct{}
 
+// WithStore 提供 context 挂载 sync.Map.
+//
+// Save[K,V](ctx, k, v) bool 存储数据.
+//
+// Load[K,V](ctx, k) (v, bool) 查询数据.
+//
+// Delete[K](ctx, k) 删除数据.
 func WithStore(ctx context.Context) context.Context {
 	if ctx == nil {
 		ctx = context.Background()

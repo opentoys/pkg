@@ -22,6 +22,11 @@ type Empty struct{}
 // 洋葱中间件组件
 type Middleware func(http.HandlerFunc) http.HandlerFunc
 
+// Chain 原生洋葱中间件模型
+//
+//	api := Prefix(mux, "/api/", Recovery())
+//	api.HandleFunc("GET /user", Chain(Recovery())(testabc))
+//	api.HandleFunc("GET /user", Chain(Recovery())(Wrap(wrapper)))
 func Chain(mws ...Middleware) Middleware {
 	return func(next http.HandlerFunc) http.HandlerFunc {
 		for i := len(mws) - 1; i >= 0; i-- {
@@ -162,7 +167,7 @@ func (f Wrapper[I, O]) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 执行业务逻辑
-	resp, err := f(context.WithValue(r.Context(), request{}, r), in)
+	resp, err := f(r.Context(), in)
 	if err != nil {
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		w.WriteHeader(http.StatusInternalServerError)
