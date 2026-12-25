@@ -101,20 +101,19 @@ func Clamp[T Number](value, min, max T) T {
 	return value
 }
 
-// SplitFloat 将 float64 拆分为：去掉小数点后的整数值 (int64)、小数位数 (int8) 和 error
+// SplitFloat 将 float64 拆分为：去掉小数点后的整数值 (int64)、小数位数 (int64) 和 error
 // 例如:
 //
-//	3.12   -> (312, 2, nil)
-//	12.123 -> (12123, 3, nil)
-//	-0.05  -> (-5, 2, nil)
+//	3.12   -> (312, 100, nil)
+//	12.123 -> (12123, 1000, nil)
+//	-0.05  -> (-5, 100, nil)
 //	10.0   -> (10, 0, nil)
-func SplitFloat(f float64) (val int64, scale int8, err error) {
+func SplitFloat(f float64) (val int64, multiplier int64, err error) {
 	if math.IsNaN(f) || math.IsInf(f, 0) {
 		return 0, 0, fmt.Errorf("invalid float value: %v", f)
 	}
 
-	// 栈上分配缓冲区，零堆内存分配
-	var buf [64]byte
+	var buf = make([]byte, 64)
 	b := strconv.AppendFloat(buf[:0], f, 'f', -1, 64)
 
 	neg := false
@@ -133,7 +132,14 @@ func SplitFloat(f float64) (val int64, scale int8, err error) {
 		}
 
 		if dotSeen {
-			scale++
+			if multiplier == 0 {
+				multiplier = 10
+			} else {
+				if multiplier > math.MaxInt64/10 {
+					return 0, 0, fmt.Errorf("scale of %v overflows int64", f)
+				}
+				multiplier *= 10
+			}
 		}
 
 		d := int64(c - '0')
@@ -150,5 +156,5 @@ func SplitFloat(f float64) (val int64, scale int8, err error) {
 		}
 	}
 
-	return val, scale, nil
+	return val, multiplier, nil
 }
