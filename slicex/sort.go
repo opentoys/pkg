@@ -2,45 +2,18 @@ package slicex
 
 import "math/bits"
 
-// SortFunc 对切片 x 进行原地排序，使用 less(i, j) 比较下标 i 和 j 处的元素。
-// 零反射、零堆内存分配（0 allocs/op）。
+const unknownHint, increasingHint, decreasingHint = 0, 1, 2
+
+// SortFunc 对切片 x 进行原地排序，零反射、零堆内存分配（0 allocs/op）。
 func SortFunc[E any](x []E, less func(i, j int) bool) {
-	n := len(x)
-	if n <= 1 {
-		return
+	if n := len(x); n > 1 {
+		pdqsortLessFunc(x, 0, n, bits.Len(uint(n)), less)
 	}
-	limit := bits.Len(uint(n))
-	pdqsortLessFunc(x, 0, n, limit, less)
-}
-
-type sortedHint int
-
-const (
-	unknownHint sortedHint = iota
-	increasingHint
-	decreasingHint
-)
-
-type xorshift uint64
-
-func (r *xorshift) Next() uint64 {
-	*r ^= *r << 13
-	*r ^= *r >> 7
-	*r ^= *r << 17
-	return uint64(*r)
-}
-
-func nextPowerOfTwo(length int) uint {
-	return 1 << bits.Len(uint(length))
 }
 
 func pdqsortLessFunc[E any](data []E, a, b, limit int, less func(i, j int) bool) {
 	const maxInsertion = 12
-
-	var (
-		wasBalanced    = true
-		wasPartitioned = true
-	)
+	wasBalanced, wasPartitioned := true, true
 
 	for {
 		length := b - a
@@ -48,12 +21,10 @@ func pdqsortLessFunc[E any](data []E, a, b, limit int, less func(i, j int) bool)
 			insertionSortLessFunc(data, a, b, less)
 			return
 		}
-
 		if limit == 0 {
 			heapSortLessFunc(data, a, b, less)
 			return
 		}
-
 		if !wasBalanced {
 			breakPatternsLessFunc(data, a, b)
 			limit--
@@ -61,7 +32,9 @@ func pdqsortLessFunc[E any](data []E, a, b, limit int, less func(i, j int) bool)
 
 		pivot, hint := choosePivotLessFunc(a, b, less)
 		if hint == decreasingHint {
-			reverseRangeLessFunc(data, a, b)
+			for i, j := a, b-1; i < j; i, j = i+1, j-1 {
+				data[i], data[j] = data[j], data[i]
+			}
 			pivot = (b - 1) - (pivot - a)
 			hint = increasingHint
 		}
@@ -73,8 +46,7 @@ func pdqsortLessFunc[E any](data []E, a, b, limit int, less func(i, j int) bool)
 		}
 
 		if a > 0 && !less(a-1, pivot) {
-			mid := partitionEqualLessFunc(data, a, b, pivot, less)
-			a = mid
+			a = partitionEqualLessFunc(data, a, b, pivot, less)
 			continue
 		}
 
@@ -122,21 +94,17 @@ func siftDownLessFunc[E any](data []E, lo, hi, first int, less func(i, j int) bo
 }
 
 func heapSortLessFunc[E any](data []E, a, b int, less func(i, j int) bool) {
-	first := a
-	lo := 0
 	hi := b - a
-
 	for i := (hi - 1) / 2; i >= 0; i-- {
-		siftDownLessFunc(data, i, hi, first, less)
+		siftDownLessFunc(data, i, hi, a, less)
 	}
-
 	for i := hi - 1; i >= 0; i-- {
-		data[first], data[first+i] = data[first+i], data[first]
-		siftDownLessFunc(data, lo, i, first, less)
+		data[a], data[a+i] = data[a+i], data[a]
+		siftDownLessFunc(data, 0, i, a, less)
 	}
 }
 
-func partitionLessFunc[E any](data []E, a, b, pivot int, less func(i, j int) bool) (newpivot int, alreadyPartitioned bool) {
+func partitionLessFunc[E any](data []E, a, b, pivot int, less func(i, j int) bool) (int, bool) {
 	data[a], data[pivot] = data[pivot], data[a]
 	i, j := a+1, b-1
 
@@ -173,7 +141,7 @@ func partitionLessFunc[E any](data []E, a, b, pivot int, less func(i, j int) boo
 	return j, false
 }
 
-func partitionEqualLessFunc[E any](data []E, a, b, pivot int, less func(i, j int) bool) (newpivot int) {
+func partitionEqualLessFunc[E any](data []E, a, b, pivot int, less func(i, j int) bool) int {
 	data[a], data[pivot] = data[pivot], data[a]
 	i, j := a+1, b-1
 	for {
@@ -194,10 +162,7 @@ func partitionEqualLessFunc[E any](data []E, a, b, pivot int, less func(i, j int
 }
 
 func partialInsertionSortLessFunc[E any](data []E, a, b int, less func(i, j int) bool) bool {
-	const (
-		maxSteps         = 5
-		shortestShifting = 50
-	)
+	const maxSteps, shortestShifting = 5, 50
 	i := a + 1
 	for j := 0; j < maxSteps; j++ {
 		for i < b && !less(i, i-1) {
@@ -210,21 +175,11 @@ func partialInsertionSortLessFunc[E any](data []E, a, b int, less func(i, j int)
 			return false
 		}
 		data[i], data[i-1] = data[i-1], data[i]
-		if i-a >= 2 {
-			for j := i - 1; j >= 1; j-- {
-				if !less(j, j-1) {
-					break
-				}
-				data[j], data[j-1] = data[j-1], data[j]
-			}
+		for k := i - 1; i-a >= 2 && k >= 1 && less(k, k-1); k-- {
+			data[k], data[k-1] = data[k-1], data[k]
 		}
-		if b-i >= 2 {
-			for j := i + 1; j < b; j++ {
-				if !less(j, j-1) {
-					break
-				}
-				data[j], data[j-1] = data[j-1], data[j]
-			}
+		for k := i + 1; b-i >= 2 && k < b && less(k, k-1); k++ {
+			data[k], data[k-1] = data[k-1], data[k]
 		}
 	}
 	return false
@@ -233,11 +188,13 @@ func partialInsertionSortLessFunc[E any](data []E, a, b int, less func(i, j int)
 func breakPatternsLessFunc[E any](data []E, a, b int) {
 	length := b - a
 	if length >= 8 {
-		random := xorshift(length)
-		modulus := nextPowerOfTwo(length)
-
+		r := uint64(length)
+		modulus := uint(1) << bits.Len(uint(length))
 		for idx := a + (length/4)*2 - 1; idx <= a+(length/4)*2+1; idx++ {
-			other := int(uint(random.Next()) & (modulus - 1))
+			r ^= r << 13
+			r ^= r >> 7
+			r ^= r << 17
+			other := int(uint(r) & (modulus - 1))
 			if other >= length {
 				other -= length
 			}
@@ -246,64 +203,43 @@ func breakPatternsLessFunc[E any](data []E, a, b int) {
 	}
 }
 
-func choosePivotLessFunc(a, b int, less func(i, j int) bool) (pivot int, hint sortedHint) {
-	const (
-		shortestNinther = 50
-		maxSwaps        = 4 * 3
-	)
-
+func choosePivotLessFunc(a, b int, less func(i, j int) bool) (int, int) {
 	l := b - a
-	var (
-		swaps int
-		i     = a + l/4*1
-		j     = a + l/4*2
-		k     = a + l/4*3
-	)
+	swaps := 0
+	i, j, k := a+l/4, a+l/4*2, a+l/4*3
 
 	if l >= 8 {
-		if l >= shortestNinther {
-			i = medianAdjacentLessFunc(i, &swaps, less)
-			j = medianAdjacentLessFunc(j, &swaps, less)
-			k = medianAdjacentLessFunc(k, &swaps, less)
+		if l >= 50 {
+			i = median3(i-1, i, i+1, &swaps, less)
+			j = median3(j-1, j, j+1, &swaps, less)
+			k = median3(k-1, k, k+1, &swaps, less)
 		}
-		j = medianLessFunc(i, j, k, &swaps, less)
+		j = median3(i, j, k, &swaps, less)
 	}
 
 	switch swaps {
 	case 0:
 		return j, increasingHint
-	case maxSwaps:
+	case 12:
 		return j, decreasingHint
 	default:
 		return j, unknownHint
 	}
 }
 
-func order2LessFunc(a, b int, swaps *int, less func(i, j int) bool) (int, int) {
+// median3 编译器会自动内联此短函数
+func median3(a, b, c int, swaps *int, less func(i, j int) bool) int {
 	if less(b, a) {
 		*swaps++
-		return b, a
+		a, b = b, a
 	}
-	return a, b
-}
-
-func medianLessFunc(a, b, c int, swaps *int, less func(i, j int) bool) int {
-	a, b = order2LessFunc(a, b, swaps, less)
-	b, _ = order2LessFunc(b, c, swaps, less)
-	_, b = order2LessFunc(a, b, swaps, less)
+	if less(c, b) {
+		*swaps++
+		b = c
+	}
+	if less(b, a) {
+		*swaps++
+		b = a
+	}
 	return b
-}
-
-func medianAdjacentLessFunc(a int, swaps *int, less func(i, j int) bool) int {
-	return medianLessFunc(a-1, a, a+1, swaps, less)
-}
-
-func reverseRangeLessFunc[E any](data []E, a, b int) {
-	i := a
-	j := b - 1
-	for i < j {
-		data[i], data[j] = data[j], data[i]
-		i++
-		j--
-	}
 }
