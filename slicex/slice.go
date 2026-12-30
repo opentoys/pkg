@@ -1,5 +1,7 @@
 package slicex
 
+import "sort"
+
 func At[T any](lst []T, idx int) (v T) {
 	var length = len(lst)
 	if length == 0 {
@@ -87,3 +89,16 @@ func ForEach[T any](lst []T, fn func(cur T, index int) bool) {
 		}
 	}
 }
+
+func Sort[T any](lst []T, less func(i, j int) bool) {
+	sort.Sort(&array[T]{data: lst, less: less})
+}
+
+type array[T any] struct {
+	data []T
+	less func(i, j int) bool
+}
+
+func (s *array[T]) Len() int                { return len(s.data) }
+func (s *array[T]) Swap(i, j int)           { s.data[i], s.data[j] = s.data[j], s.data[i] }
+func (s *array[T]) Less(i, j int) (ok bool) { return s.less(i, j) }
