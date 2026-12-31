@@ -108,6 +108,26 @@ func ForEach[T any](lst []T, fn func(cur T, index int) bool) {
 	}
 }
 
+// Some 判断符合条件的对象在 slice 中, 有一个就是 true
+func Some[T any](lst []T, fn func(i int) bool) (ok bool) {
+	for i := range lst {
+		if fn(i) {
+			return true
+		}
+	}
+	return
+}
+
+// Every 判断符合条件的对象在 slice 中, 全部符合才为 true
+func Every[T any](lst []T, fn func(i int) bool) (ok bool) {
+	for i := range lst {
+		if !fn(i) {
+			return
+		}
+	}
+	return true
+}
+
 func Sub[T any](lst []T, start int, end ...int) []T {
 	length := len(lst)
 
