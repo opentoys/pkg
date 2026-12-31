@@ -45,7 +45,7 @@ func New(maps ...FuncMap) *Engine {
 					return r.Len(), nil
 				}
 			}
-			return 0, fmt.Errorf("len: unsupported type %T", v)
+			return 0, fmt.Errorf("ego: len: unsupported type %T", v)
 		},
 	}, templates: make(map[string]*program)}
 	for _, m := range maps {
@@ -57,6 +57,17 @@ func New(maps ...FuncMap) *Engine {
 }
 
 func (e *Engine) Parse(name, source string) error {
+	if err := e.parseTemplate(name, source); err != nil {
+		return err
+	}
+	// Resolve forward references and refresh callers of a replaced template.
+	if e.hasLocalLinks {
+		e.linkLocalIncludes()
+	}
+	return nil
+}
+
+func (e *Engine) parseTemplate(name, source string) error {
 	if name == "" {
 		return fmt.Errorf("ego: empty template name")
 	}
@@ -75,15 +86,18 @@ func (e *Engine) Parse(name, source string) error {
 	if len(c.p.localIncludes) > 0 {
 		e.hasLocalLinks = true
 	}
-	// Resolve forward references and invalidate callers when a target is
-	// re-parsed. Parse must not run concurrently with rendering.
-	if e.hasLocalLinks {
-		e.linkLocalIncludes()
-	}
 	return nil
 }
 
 func (e *Engine) ParseFS(fsys fs.FS, patterns ...string) error {
+	loaded := false
+	defer func() {
+		// Earlier files remain installed if a later file fails. Refresh their
+		// links, including any callers of templates replaced by the batch.
+		if loaded && e.hasLocalLinks {
+			e.linkLocalIncludes()
+		}
+	}()
 	for _, pattern := range patterns {
 		names, err := fs.Glob(fsys, pattern)
 		if err != nil {
@@ -97,9 +111,10 @@ func (e *Engine) ParseFS(fsys fs.FS, patterns ...string) error {
 			if err != nil {
 				return err
 			}
-			if err = e.Parse(name, string(b)); err != nil {
+			if err = e.parseTemplate(name, string(b)); err != nil {
 				return err
 			}
+			loaded = true
 		}
 	}
 	return nil
@@ -225,25 +240,36 @@ func compile(src string) ([]*node, error) {
 		}
 		var expr string
 		switch {
+		case tag[0] == '=' || tag[0] == '-':
+			n.kind = nEscape
+			if tag[0] == '-' {
+				n.kind = nRaw
+			}
+			expr = tag[1:]
 		case tag == "}":
 			if len(stack) == 1 {
 				return fail("unexpected closing brace")
 			}
 			stack = stack[:len(stack)-1]
 			continue
-		case elseRE.MatchString(tag):
-			if top.owner == nil || top.owner.kind != nIf || top.inElse {
-				return fail("unexpected else")
+		case tag[0] == '}':
+			if elseRE.MatchString(tag) {
+				if top.owner == nil || top.owner.kind != nIf || top.inElse {
+					return fail("unexpected else")
+				}
+				top.dst = &top.owner.alt
+				top.inElse = true
+				continue
 			}
-			top.dst = &top.owner.alt
-			top.inElse = true
-			continue
-		case elseIfRE.MatchString(tag):
+			m := elseIfRE.FindStringSubmatch(tag)
+			if m == nil {
+				return fail("unsupported statement: " + tag)
+			}
 			if top.owner == nil || top.owner.kind != nIf || top.inElse {
 				return fail("unexpected else if")
 			}
 			n.kind = nIf
-			expr = elseIfRE.FindStringSubmatch(tag)[1]
+			expr = m[1]
 			x, err := parseExpr(expr)
 			if err != nil {
 				return fail(err.Error())
@@ -252,19 +278,23 @@ func compile(src string) ([]*node, error) {
 			top.owner.alt = append(top.owner.alt, n)
 			top.owner, top.dst = n, &n.body
 			continue
-		case tag[0] == '=' || tag[0] == '-':
-			n.kind = nEscape
-			if tag[0] == '-' {
-				n.kind = nRaw
+		case strings.HasPrefix(tag, "if"):
+			m := ifRE.FindStringSubmatch(tag)
+			if m == nil {
+				return fail("unsupported statement: " + tag)
 			}
-			expr = tag[1:]
-		case ifRE.MatchString(tag):
-			n.kind, expr = nIf, ifRE.FindStringSubmatch(tag)[1]
-		case forRE.MatchString(tag):
+			n.kind, expr = nIf, m[1]
+		case strings.HasPrefix(tag, "for"):
 			m := forRE.FindStringSubmatch(tag)
+			if m == nil {
+				return fail("unsupported statement: " + tag)
+			}
 			n.kind, n.text, expr = nFor, m[2], m[3]
-		case letRE.MatchString(tag):
+		case strings.HasPrefix(tag, "let"), strings.HasPrefix(tag, "const"), strings.HasPrefix(tag, "var"):
 			m := letRE.FindStringSubmatch(tag)
+			if m == nil {
+				return fail("unsupported statement: " + tag)
+			}
 			n.kind, n.text, expr = nLet, m[2], strings.TrimSuffix(strings.TrimSpace(m[3]), ";")
 		default:
 			return fail("unsupported statement: " + tag)
@@ -308,8 +338,12 @@ func tagEnd(s string) int {
 
 // Normalize single-quoted JS-style strings into Go string literals. Go parser
 // provides operator precedence and builds the expression AST; no Go code runs.
-func parseExpr(s string) (ast.Expr, error) {
+func normalizeExpr(s string) (string, error) {
+	if !strings.ContainsRune(s, '\'') && !strings.Contains(s, "===") && !strings.Contains(s, "!==") {
+		return s, nil
+	}
 	var b strings.Builder
+	b.Grow(len(s))
 	for i := 0; i < len(s); {
 		if s[i] == '\'' || s[i] == '"' || s[i] == '`' {
 			start, q := i, s[i]
@@ -321,7 +355,7 @@ func parseExpr(s string) (ast.Expr, error) {
 				i++
 			}
 			if i >= len(s) {
-				return nil, fmt.Errorf("unclosed string")
+				return "", fmt.Errorf("ego: unclosed string")
 			}
 			i++
 			if q == '\'' {
@@ -332,7 +366,7 @@ func parseExpr(s string) (ast.Expr, error) {
 				for len(t) > 0 {
 					r, multi, rest, err := strconv.UnquoteChar(t, '\'')
 					if err != nil {
-						return nil, err
+						return "", err
 					}
 					if multi {
 						v.WriteRune(r)
@@ -355,7 +389,15 @@ func parseExpr(s string) (ast.Expr, error) {
 		b.WriteByte(s[i])
 		i++
 	}
-	x, err := parser.ParseExpr(strings.TrimSpace(b.String()))
+	return b.String(), nil
+}
+
+func parseExpr(s string) (ast.Expr, error) {
+	normalized, err := normalizeExpr(strings.TrimSpace(s))
+	if err != nil {
+		return nil, err
+	}
+	x, err := parser.ParseExpr(normalized)
 	if err != nil {
 		return nil, err
 	}
@@ -1747,7 +1789,7 @@ func (m *machine) run(e *Engine, w io.Writer, name string, p *program, g globals
 			key := plan.name
 			v, ok := frame.scope.resolve(key, plan)
 			if !ok {
-				err = fmt.Errorf("undefined variable %q", key)
+				err = fmt.Errorf("ego: undefined variable %q", key)
 			} else {
 				m.push(v.asValue())
 			}
@@ -2046,7 +2088,7 @@ func (m *machine) writeMember(w io.Writer, s *localSlot, plan *fieldPlan, escape
 	}
 	v, ok := member(s.get(), key)
 	if !ok {
-		return fmt.Errorf("unknown property %q", key)
+		return fmt.Errorf("ego: unknown property %q", key)
 	}
 	return m.writeValue(w, v, escape)
 }

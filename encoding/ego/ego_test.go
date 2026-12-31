@@ -14,6 +14,76 @@ import (
 	texttemplate "text/template"
 )
 
+func TestCompileTagDispatch(t *testing.T) {
+	const source = `<%# ignored %><%%<% const prefix = 'a' %><% let marker = "===" %><% var raw = "<b>" %><% if (name === prefix) { %><%- raw %><% } else if (name !== marker) { %><% for (const item of items) { %><%= item %><% } %><% } else { %><%= marker %><% } %>`
+	engine := New()
+	if err := engine.Parse("dispatch", source); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ name, want string }{
+		{"a", "<%<b>"},
+		{"other", "<%&lt;x&gt;"},
+		{"===", "<%==="},
+	} {
+		data := map[string]any{"name": tc.name, "items": []string{"<x>"}}
+		got, err := engine.RenderString("dispatch", data)
+		if err != nil || got != tc.want {
+			t.Fatalf("name %q: got %q, %v; want %q", tc.name, got, err, tc.want)
+		}
+	}
+	for _, tag := range []string{"iffy (true) {", "format (x) {", "letter = 1", "} other {"} {
+		if err := engine.Parse("bad", "<% "+tag+" %>"); err == nil || !strings.Contains(err.Error(), "unsupported statement") {
+			t.Errorf("tag %q: expected unsupported statement, got %v", tag, err)
+		}
+	}
+}
+
+func TestParseFSLinksAfterPartialFailure(t *testing.T) {
+	engine := New()
+	if err := engine.ParseFS(fstest.MapFS{
+		"a-page.html": {Data: []byte(`<% let x = row %><%- include("b-row.html", x) %>`)},
+		"b-row.html":  {Data: []byte(`old:<%= Name %>`)},
+	}, "*.html"); err != nil {
+		t.Fatal(err)
+	}
+	data := map[string]any{"row": map[string]any{"Name": "EGO"}}
+	check := func(want string) {
+		t.Helper()
+		got, err := engine.RenderString("a-page.html", data)
+		if err != nil || got != want {
+			t.Fatalf("got %q, %v; want %q", got, err, want)
+		}
+	}
+	check("old:EGO")
+
+	err := engine.ParseFS(fstest.MapFS{
+		"b-row.html": {Data: []byte(`new:<%= Name %>`)},
+		"z-bad.html": {Data: []byte(`<% if (true) { %>`)},
+	}, "*.html")
+	if err == nil {
+		t.Fatal("expected the last template to fail")
+	}
+	check("new:EGO")
+}
+
+func BenchmarkParseFSLocalIncludes(b *testing.B) {
+	files := fstest.MapFS{
+		"row.html": {Data: []byte(`<%= Name %>`)},
+	}
+	for i := 0; i < 128; i++ {
+		files[fmt.Sprintf("page-%03d.html", i)] = &fstest.MapFile{
+			Data: []byte(`<% let x = row %><%- include("row.html", x) %>`),
+		}
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if err := New().ParseFS(files, "*.html"); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
 func TestBufferedCapacityHint(t *testing.T) {
 	engine := New()
 	prefix := strings.Repeat("x", 256)
