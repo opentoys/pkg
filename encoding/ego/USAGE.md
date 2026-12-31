@@ -103,6 +103,7 @@ html, err := engine.RenderString("index.ego", data)
 | 一元 | `+` `-` `!` |
 | 访问 | `obj.Field` `obj["key"]` `list[0]` |
 | 调用 | `fn(a, b)`、`outer(inner(a))` |
+| 管道 | `value \| fn($)`、`value \| fn($) \| next($)` |
 
 **与 JavaScript 的区别：**
 
@@ -285,6 +286,36 @@ engine := ego.New(ego.FuncMap{
 普通函数与泛型适配器调用时会检查参数是否可赋值或可执行受控类型转换。直接 NativeFunc / Native(n, fn) 的 Value 读取和参数类型校验由回调自行处理。例如 2（int64 字面量）可以转换成 int；非整数小数转 int、越界整数转窄类型会报错。不会将普通数字字符串自动解析为数值，也不会自动将任意值格式化为 string 后传给字符串参数。需要时在 Go 函数内显式转换。
 
 常见签名在编译期自动获得 Native 调用计划（例如 `func(string) string`、`func(int,int) int`、`func(float64,int) string`）；不命中时使用普通反射调用。
+
+### 管道函数
+
+管道将初始表达式及后续函数调用从左到右连接。每个阶段中的 `$` 表示上一阶段的结果：
+
+```go
+engine := ego.New(ego.FuncMap{
+    "trim": strings.TrimSpace,
+    "upper": strings.ToUpper,
+    "add": ego.Native2(func(a, b int) int { return a + b }),
+    "sum": func(base int, values ...int) int {
+        for _, value := range values { base += value }
+        return base
+    },
+})
+```
+
+```html
+<%= name | trim($) | upper($) %>  <%# name 为 " alice " 时输出 ALICE %>
+<%= 10 | add($, 5) %>            <%# 输出 15 %>
+<%= 10 | add($, $) %>            <%# 同一阶段可多次使用结果，输出 20 %>
+<% let total = numbers | sum(100, $...) %> <%# numbers 为 []int{2, 3} 时得到 105 %>
+<%= total %>
+```
+
+- 每个 `|` 后必须是函数调用，如 `trim($)`；函数应通过 `ego.New` 的 `FuncMap` 注册。
+- `$` 必须单独使用，代表当前阶段的输入；可用于函数参数、嵌套表达式或最后一个展开参数 `$...`。不会自动将上一步结果追加到参数中；未使用 `$` 的阶段只执行显式写出的调用。
+- 初始表达式只计算一次；同一阶段多次使用 `$` 时复用该结果。初始表达式不能使用 `$`，管道外也不能使用 `$`。
+- `|` 与逻辑或 `||` 不同；字符串中的 `|` 和 `$` 按普通字符处理。管道分隔符只能出现在表达式的顶层，不能放在圆括号或函数参数内部。
+- 固定参数数量、函数名和表达式语法在编译时检查；展开参数的数量及运行时值类型可能在渲染时检查。函数返回错误时渲染失败。
 
 ### 泛型原生适配器（推荐用于常见固定参数函数）
 

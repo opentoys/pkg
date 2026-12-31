@@ -14,6 +14,50 @@ import (
 	texttemplate "text/template"
 )
 
+func TestPipeline(t *testing.T) {
+	inputCalls := 0
+	engine := New(FuncMap{
+		"input": func() int {
+			inputCalls++
+			return 10
+		},
+		"add":  Native2(func(a, b int) int { return a + b }),
+		"max":  func(a, b int) int { return max(a, b) },
+		"pair": func(a, b string) string { return a + ":" + b },
+		"sum": func(base int, values ...int) int {
+			for _, value := range values {
+				base += value
+			}
+			return base
+		},
+	})
+	source := `<%= input() | add(10, $) | max($, 100) %>;` +
+		`<%= 10 | add($, $) %>;` +
+		`<%= "a|$" | pair($, 'b|$') %>;` +
+		`<%= false || true %>;` +
+		`<% let total = numbers | sum(100, $...) %><%= total %>`
+	if err := engine.Parse("pipeline", source); err != nil {
+		t.Fatal(err)
+	}
+	got, err := engine.RenderString("pipeline", map[string]any{"numbers": []int{2, 3}})
+	if err != nil || got != "100;20;a|$:b|$;true;105" || inputCalls != 1 {
+		t.Fatalf("render = %q, %v; input called %d times", got, err, inputCalls)
+	}
+
+	for _, source := range []string{
+		`<%= $ %>`,
+		`<%= $ | add(1, $) %>`,
+		`<%= 10 | %>`,
+		`<%= 10 | add %>`,
+		`<%= 10 | add($name, 1) %>`,
+		`<%= 10 | add($, 2) | add($) %>`,
+	} {
+		if err := engine.Parse("bad-pipeline", source); err == nil {
+			t.Errorf("expected a compile error for %s", source)
+		}
+	}
+}
+
 func TestCompileTagDispatch(t *testing.T) {
 	const source = `<%# ignored %><%%<% const prefix = 'a' %><% let marker = "===" %><% var raw = "<b>" %><% if (name === prefix) { %><%- raw %><% } else if (name !== marker) { %><% for (const item of items) { %><%= item %><% } %><% } else { %><%= marker %><% } %>`
 	engine := New()

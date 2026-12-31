@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"go/ast"
 	"go/parser"
+	"go/scanner"
 	"go/token"
 	"io"
 	"io/fs"
@@ -45,7 +46,7 @@ func New(maps ...FuncMap) *Engine {
 					return r.Len(), nil
 				}
 			}
-			return 0, fmt.Errorf("ego: len: unsupported type %T", v)
+			return 0, fmt.Errorf("len: unsupported type %T", v)
 		},
 	}, templates: make(map[string]*program)}
 	for _, m := range maps {
@@ -187,11 +188,11 @@ type frame struct {
 }
 
 var (
-	ifRE     = regexp.MustCompile(`(?s)^if\s*\((.*)\)\s*\{$`)
-	elseIfRE = regexp.MustCompile(`(?s)^}\s*else\s+if\s*\((.*)\)\s*\{$`)
-	elseRE   = regexp.MustCompile(`^}\s*else\s*\{$`)
-	forRE    = regexp.MustCompile(`(?s)^for\s*\(\s*(const|let|var)\s+([A-Za-z_][A-Za-z0-9_]*)\s+of\s+(.+)\)\s*\{$`)
-	letRE    = regexp.MustCompile(`(?s)^(let|const|var)\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.+)$`)
+	ifRE     = regexp.MustCompile("(?s)^if\\s*\\((.*)\\)\\s*\\{$")
+	elseIfRE = regexp.MustCompile("(?s)^}\\s*else\\s+if\\s*\\((.*)\\)\\s*\\{$")
+	elseRE   = regexp.MustCompile("^}\\s*else\\s*\\{$")
+	forRE    = regexp.MustCompile("(?s)^for\\s*\\(\\s*(const|let|var)\\s+([A-Za-z_][A-Za-z0-9_]*)\\s+of\\s+(.+)\\)\\s*\\{$")
+	letRE    = regexp.MustCompile("(?s)^(let|const|var)\\s+([A-Za-z_][A-Za-z0-9_]*)\\s*=\\s*(.+)$")
 )
 
 func compile(src string) ([]*node, error) {
@@ -223,14 +224,14 @@ func compile(src string) ([]*node, error) {
 			k = strings.Index(src[2:], "%>")
 		}
 		if k < 0 {
-			return nil, fmt.Errorf("ego: line %d: unclosed tag", line)
+			return nil, fmt.Errorf("line %d: unclosed tag", line)
 		}
 		tag := strings.TrimSpace(src[2 : 2+k])
 		n := &node{line: line}
 		line += strings.Count(src[:k+4], "\n")
 		src = src[k+4:]
 		fail := func(msg string) ([]*node, error) {
-			return nil, fmt.Errorf("ego: line %d: %s", n.line, msg)
+			return nil, fmt.Errorf("line %d: %s", n.line, msg)
 		}
 		if tag == "" {
 			return fail("empty tag")
@@ -310,7 +311,7 @@ func compile(src string) ([]*node, error) {
 		}
 	}
 	if len(stack) != 1 {
-		return nil, fmt.Errorf("ego: line %d: unclosed block", stack[len(stack)-1].owner.line)
+		return nil, fmt.Errorf("line %d: unclosed block", stack[len(stack)-1].owner.line)
 	}
 	return root, nil
 }
@@ -355,7 +356,7 @@ func normalizeExpr(s string) (string, error) {
 				i++
 			}
 			if i >= len(s) {
-				return "", fmt.Errorf("ego: unclosed string")
+				return "", fmt.Errorf("unclosed string")
 			}
 			i++
 			if q == '\'' {
@@ -397,7 +398,102 @@ func parseExpr(s string) (ast.Expr, error) {
 	if err != nil {
 		return nil, err
 	}
-	x, err := parser.ParseExpr(normalized)
+	if strings.ContainsAny(normalized, "|$") {
+		return parsePipeline(normalized)
+	}
+	return parseGoExpr(normalized, nil)
+}
+
+const pipelineExprName = "$pipe"
+
+type pipelinePart struct {
+	start, end   int
+	placeholders []int
+}
+
+func parsePipeline(source string) (ast.Expr, error) {
+	// Go's scanner distinguishes | from || and skips quoted text and comments.
+	file := token.NewFileSet().AddFile("", -1, len(source))
+	var tokens scanner.Scanner
+	tokens.Init(file, []byte(source), nil, 0)
+	var parts []pipelinePart
+	part := pipelinePart{end: len(source)}
+	depth := 0
+	for {
+		pos, kind, literal := tokens.Scan()
+		if kind == token.EOF {
+			break
+		}
+		offset := file.Offset(pos)
+		switch kind {
+		case token.LPAREN, token.LBRACK, token.LBRACE:
+			depth++
+		case token.RPAREN, token.RBRACK, token.RBRACE:
+			depth--
+		case token.OR:
+			if depth == 0 {
+				part.end = offset
+				parts = append(parts, part)
+				part = pipelinePart{start: offset + 1, end: len(source)}
+			}
+		case token.ILLEGAL:
+			if literal == "$" {
+				part.placeholders = append(part.placeholders, offset-part.start)
+			}
+		}
+	}
+	parts = append(parts, part)
+	if len(parts[0].placeholders) != 0 {
+		return nil, fmt.Errorf("$ can only be used inside a pipeline stage")
+	}
+	first, err := parseGoExpr(source[parts[0].start:parts[0].end], nil)
+	if err != nil || len(parts) == 1 {
+		return first, err
+	}
+	pipe := &ast.CallExpr{Fun: ast.NewIdent(pipelineExprName), Args: []ast.Expr{first}}
+	for i, part := range parts[1:] {
+		stage, err := parseGoExpr(source[part.start:part.end], part.placeholders)
+		if err != nil {
+			return nil, fmt.Errorf("pipeline stage %d: %w", i+1, err)
+		}
+		if _, ok := unparen(stage).(*ast.CallExpr); !ok {
+			return nil, fmt.Errorf("pipeline stage %d: expected a function call", i+1)
+		}
+		pipe.Args = append(pipe.Args, stage)
+	}
+	return pipe, nil
+}
+
+func parseGoExpr(s string, placeholders []int) (ast.Expr, error) {
+	var x ast.Expr
+	var err error
+	if len(placeholders) == 0 {
+		x, err = parser.ParseExpr(s)
+	} else {
+		src := []byte(s)
+		positions := make(map[int]bool, len(placeholders))
+		for _, offset := range placeholders {
+			src[offset] = '_'
+			positions[offset] = true
+		}
+		files := token.NewFileSet()
+		x, err = parser.ParseExprFrom(files, "", src, 0)
+		if err == nil {
+			ast.Inspect(x, func(n ast.Node) bool {
+				if id, ok := n.(*ast.Ident); ok && id.Name == "_" {
+					offset := files.PositionFor(id.Pos(), false).Offset
+					if positions[offset] {
+						id.Name = "$"
+						delete(positions, offset)
+					}
+				}
+				return true
+			})
+			if len(positions) != 0 {
+				return nil, fmt.Errorf("$ must be a standalone pipeline operand")
+			}
+		}
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -405,13 +501,17 @@ func parseExpr(s string) (ast.Expr, error) {
 	valid := true
 	ast.Inspect(x, func(n ast.Node) bool {
 		switch t := n.(type) {
-		case nil, *ast.Ident, *ast.ParenExpr, *ast.SelectorExpr, *ast.IndexExpr:
+		case nil, *ast.Ident, *ast.ParenExpr, *ast.IndexExpr:
+		case *ast.SelectorExpr:
+			if t.Sel.Name == "$" {
+				valid = false
+			}
 		case *ast.BasicLit:
 			if t.Kind != token.STRING && t.Kind != token.INT && t.Kind != token.FLOAT {
 				valid = false
 			}
 		case *ast.CallExpr:
-			if _, ok := t.Fun.(*ast.Ident); !ok {
+			if id, ok := t.Fun.(*ast.Ident); !ok || id.Name == "$" {
 				valid = false
 			}
 		case *ast.UnaryExpr:
@@ -430,7 +530,7 @@ func parseExpr(s string) (ast.Expr, error) {
 		return valid
 	})
 	if !valid {
-		return nil, fmt.Errorf("ego: unsupported expression: %s", s)
+		return nil, fmt.Errorf("unsupported expression: %s", s)
 	}
 	return x, nil
 }
@@ -530,7 +630,7 @@ func structField(r reflect.Value, name string) (reflect.Value, bool) {
 func index(v, key any) (any, error) {
 	r := value(v)
 	if !r.IsValid() {
-		return nil, fmt.Errorf("ego: cannot index nil")
+		return nil, fmt.Errorf("cannot index nil")
 	}
 	switch r.Kind() {
 	case reflect.Map:
@@ -539,13 +639,13 @@ func index(v, key any) (any, error) {
 			return nil, err
 		}
 		if !k.Comparable() {
-			return nil, fmt.Errorf("ego: uncomparable map key")
+			return nil, fmt.Errorf("uncomparable map key")
 		}
 		m := r.MapIndex(k)
 		if m.IsValid() {
 			return m.Interface(), nil
 		}
-		return nil, fmt.Errorf("ego: missing map key %v", key)
+		return nil, fmt.Errorf("missing map key %v", key)
 	case reflect.Array, reflect.Slice, reflect.String:
 		k, err := argument(key, reflect.TypeOf(int(0)))
 		if err != nil {
@@ -553,14 +653,14 @@ func index(v, key any) (any, error) {
 		}
 		i := int(k.Int())
 		if i < 0 || i >= r.Len() {
-			return nil, fmt.Errorf("ego: index %d out of bounds", i)
+			return nil, fmt.Errorf("index %d out of bounds", i)
 		}
 		if r.Kind() == reflect.String {
 			return string(r.String()[i : i+1]), nil
 		}
 		return r.Index(i).Interface(), nil
 	}
-	return nil, fmt.Errorf("ego: cannot index %T", v)
+	return nil, fmt.Errorf("cannot index %T", v)
 }
 
 func stringify(v any) string {
@@ -680,12 +780,12 @@ func binary(op token.Token, a, b any) (any, error) {
 			return x * y, nil
 		case token.QUO:
 			if y == 0 {
-				return nil, fmt.Errorf("ego: division by zero")
+				return nil, fmt.Errorf("division by zero")
 			}
 			return x / y, nil
 		case token.REM:
 			if y == 0 {
-				return nil, fmt.Errorf("ego: remainder by zero")
+				return nil, fmt.Errorf("remainder by zero")
 			}
 			return math.Mod(x, y), nil
 		case token.LSS:
@@ -712,7 +812,7 @@ func binary(op token.Token, a, b any) (any, error) {
 			}
 		}
 	}
-	return nil, fmt.Errorf("ego: operator %s not supported for %T and %T", op, a, b)
+	return nil, fmt.Errorf("operator %s not supported for %T and %T", op, a, b)
 }
 
 // ----- Go function bridge -----
@@ -726,7 +826,7 @@ func argument(a any, t reflect.Type) (reflect.Value, error) {
 		case reflect.Interface, reflect.Pointer, reflect.Map, reflect.Slice, reflect.Func, reflect.Chan:
 			return reflect.Zero(t), nil
 		}
-		return reflect.Value{}, fmt.Errorf("ego: nil is not %v", t)
+		return reflect.Value{}, fmt.Errorf("nil is not %v", t)
 	}
 	if r.Type().AssignableTo(t) {
 		return r, nil
@@ -802,7 +902,7 @@ func argument(a any, t reflect.Type) (reflect.Value, error) {
 			return dst, nil
 		}
 	}
-	return reflect.Value{}, fmt.Errorf("ego: cannot convert %T to %v", a, t)
+	return reflect.Value{}, fmt.Errorf("cannot convert %T to %v", a, t)
 }
 
 // ----- Bytecode compiler -----
@@ -1081,7 +1181,7 @@ func (c *compiler) block(nodes []*node, env map[string]int) error {
 			}
 			if jump < 0 {
 				if err := c.expr(n.expr, env); err != nil {
-					return fmt.Errorf("ego: line %d: %w", n.line, err)
+					return fmt.Errorf("line %d: %w", n.line, err)
 				}
 				jump = c.emit(opJFalse, 0, 0, 0)
 			}
@@ -1098,7 +1198,7 @@ func (c *compiler) block(nodes []*node, env map[string]int) error {
 			continue
 		}
 		if err := c.expr(n.expr, env); err != nil {
-			return fmt.Errorf("ego: line %d: %w", n.line, err)
+			return fmt.Errorf("line %d: %w", n.line, err)
 		}
 		// An include used as the entire raw-output expression can stream into
 		// the current writer. Escaped output and all other expressions still
@@ -1129,7 +1229,7 @@ func (c *compiler) block(nodes []*node, env map[string]int) error {
 			c.emit(opStore, i, 0, 0)
 		case nFor:
 			if n.text == "loop" {
-				return fmt.Errorf("ego: line %d: loop is reserved in for...of", n.line)
+				return fmt.Errorf("line %d: loop is reserved in for...of", n.line)
 			}
 			child := cloneSlots(env)
 			item, meta := c.slot(), c.slot()
@@ -1318,7 +1418,7 @@ func literal(n *ast.BasicLit) (any, error) {
 	case token.FLOAT:
 		return strconv.ParseFloat(n.Value, 64)
 	}
-	return nil, fmt.Errorf("ego: unsupported literal %s", n.Value)
+	return nil, fmt.Errorf("unsupported literal %s", n.Value)
 }
 func (c *compiler) expr(x ast.Expr, env map[string]int) error {
 	switch n := x.(type) {
@@ -1394,9 +1494,24 @@ func (c *compiler) expr(x ast.Expr, env map[string]int) error {
 		}
 	case *ast.CallExpr:
 		name := n.Fun.(*ast.Ident).Name
+		if name == pipelineExprName {
+			if err := c.expr(n.Args[0], env); err != nil {
+				return err
+			}
+			stageEnv := cloneSlots(env)
+			slot := c.slot()
+			stageEnv["$"] = slot
+			for _, stage := range n.Args[1:] {
+				c.emit(opStore, slot, 0, 0)
+				if err := c.expr(stage, stageEnv); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
 		spread := n.Ellipsis.IsValid()
 		if spread && name == "include" {
-			return fmt.Errorf("ego: include does not accept argument expansion")
+			return fmt.Errorf("include does not accept argument expansion")
 		}
 		for _, a := range n.Args {
 			if err := c.expr(a, env); err != nil {
@@ -1405,7 +1520,7 @@ func (c *compiler) expr(x ast.Expr, env map[string]int) error {
 		}
 		if name == "include" {
 			if len(n.Args) < 1 || len(n.Args) > 2 {
-				return fmt.Errorf("ego: include(name[, data]) expected")
+				return fmt.Errorf("include(name[, data]) expected")
 			}
 			i := len(c.p.includes)
 			c.p.includes = append(c.p.includes, includePlan{argc: len(n.Args), visible: cloneSlots(env)})
@@ -1413,7 +1528,7 @@ func (c *compiler) expr(x ast.Expr, env map[string]int) error {
 		} else {
 			f, ok := c.e.funcs[name]
 			if !ok {
-				return fmt.Errorf("ego: unknown function %q", name)
+				return fmt.Errorf("unknown function %q", name)
 			}
 			call, err := bindCall(name, f, len(n.Args), spread)
 			if err != nil {
@@ -1431,7 +1546,7 @@ func (c *compiler) expr(x ast.Expr, env map[string]int) error {
 			}
 		}
 	default:
-		return fmt.Errorf("ego: unsupported expression %T", x)
+		return fmt.Errorf("unsupported expression %T", x)
 	}
 	return nil
 }
@@ -1446,7 +1561,7 @@ func bindCall(name string, fn any, argc int, spread bool) (callPlan, error) {
 	case nativeBinding:
 		native, arity = f.fn, f.arity
 		if arity < 0 {
-			return callPlan{}, fmt.Errorf("ego: %s: invalid native arity %d", name, arity)
+			return callPlan{}, fmt.Errorf("%s: invalid native arity %d", name, arity)
 		}
 	default:
 		if !spread {
@@ -1457,10 +1572,10 @@ func bindCall(name string, fn any, argc int, spread bool) (callPlan, error) {
 		return bindReflectCall(name, fn, argc, spread)
 	}
 	if native == nil {
-		return callPlan{}, fmt.Errorf("ego: %s: nil native function", name)
+		return callPlan{}, fmt.Errorf("%s: nil native function", name)
 	}
 	if arity >= 0 && ((!spread && argc != arity) || (spread && argc-1 > arity)) {
-		return callPlan{}, fmt.Errorf("ego: %s: expected %d arguments, got %d", name, arity, argc)
+		return callPlan{}, fmt.Errorf("%s: expected %d arguments, got %d", name, arity, argc)
 	}
 	return callPlan{name: name, native: native, spreadArity: arity}, nil
 }
@@ -1469,11 +1584,11 @@ func bindReflectCall(name string, fn any, argc int, spread bool) (callPlan, erro
 	f := reflect.ValueOf(fn)
 	p := callPlan{name: name, f: f}
 	if !f.IsValid() || f.Kind() != reflect.Func || f.IsNil() {
-		return p, fmt.Errorf("ego: %s: not a function", name)
+		return p, fmt.Errorf("%s: not a function", name)
 	}
 	t := f.Type()
 	if t.NumOut() < 1 || t.NumOut() > 2 || (t.NumOut() == 2 && t.Out(1) != errorType) {
-		return p, fmt.Errorf("ego: %s: expected T or (T,error)", name)
+		return p, fmt.Errorf("%s: expected T or (T,error)", name)
 	}
 	min := t.NumIn()
 	if t.IsVariadic() {
@@ -1481,10 +1596,10 @@ func bindReflectCall(name string, fn any, argc int, spread bool) (callPlan, erro
 	}
 	if spread {
 		if !t.IsVariadic() {
-			return p, fmt.Errorf("ego: %s: argument expansion requires a variadic Go function", name)
+			return p, fmt.Errorf("%s: argument expansion requires a variadic Go function", name)
 		}
 		if argc-1 < min {
-			return p, fmt.Errorf("ego: %s: argument expansion requires %d explicit fixed arguments", name, min)
+			return p, fmt.Errorf("%s: argument expansion requires %d explicit fixed arguments", name, min)
 		}
 		p.params = make([]reflect.Type, t.NumIn())
 		for i := range p.params {
@@ -1493,7 +1608,7 @@ func bindReflectCall(name string, fn any, argc int, spread bool) (callPlan, erro
 		return p, nil
 	}
 	if argc < min || (!t.IsVariadic() && argc != min) {
-		return p, fmt.Errorf("ego: %s: wrong argument count %d", name, argc)
+		return p, fmt.Errorf("%s: wrong argument count %d", name, argc)
 	}
 	p.params = make([]reflect.Type, argc)
 	for i := range p.params {
@@ -1789,7 +1904,7 @@ func (m *machine) run(e *Engine, w io.Writer, name string, p *program, g globals
 			key := plan.name
 			v, ok := frame.scope.resolve(key, plan)
 			if !ok {
-				err = fmt.Errorf("ego: undefined variable %q", key)
+				err = fmt.Errorf("undefined variable %q", key)
 			} else {
 				m.push(v.asValue())
 			}
@@ -1801,7 +1916,7 @@ func (m *machine) run(e *Engine, w io.Writer, name string, p *program, g globals
 			key := p.constants[ins.a].(string)
 			v, ok := member(m.pop().Interface(), key)
 			if !ok {
-				err = fmt.Errorf("ego: unknown property %q", key)
+				err = fmt.Errorf("unknown property %q", key)
 			} else {
 				m.push(ValueOf(v))
 			}
@@ -1814,14 +1929,14 @@ func (m *machine) run(e *Engine, w io.Writer, name string, p *program, g globals
 				var ok bool
 				slot, ok = frame.scope.resolve(root.name, root)
 				if !ok {
-					err = fmt.Errorf("ego: undefined variable %q", root.name)
+					err = fmt.Errorf("undefined variable %q", root.name)
 					break
 				}
 			}
 			plan := p.fields[ins.b]
 			v, ok := slot.memberValue(plan)
 			if !ok {
-				err = fmt.Errorf("ego: unknown property %q", plan.name)
+				err = fmt.Errorf("unknown property %q", plan.name)
 			} else {
 				m.push(v)
 			}
@@ -1840,7 +1955,7 @@ func (m *machine) run(e *Engine, w io.Writer, name string, p *program, g globals
 			default:
 				f, ok := v.number()
 				if !ok {
-					err = fmt.Errorf("ego: unary operator requires number")
+					err = fmt.Errorf("unary operator requires number")
 				} else {
 					if token.Token(ins.a) == token.SUB {
 						f = -f
@@ -1869,7 +1984,7 @@ func (m *machine) run(e *Engine, w io.Writer, name string, p *program, g globals
 			plan := p.fields[ins.b]
 			v, ok := frame.scope.resolve(plan.name, plan)
 			if !ok {
-				err = fmt.Errorf("ego: undefined variable %q", plan.name)
+				err = fmt.Errorf("undefined variable %q", plan.name)
 			} else if !v.asValue().truth() {
 				pc = ins.a
 			}
@@ -1930,7 +2045,7 @@ func (m *machine) run(e *Engine, w io.Writer, name string, p *program, g globals
 			start := len(m.stack) - plan.argc
 			inc, ok := m.stack[start].AsString()
 			if !ok {
-				err = fmt.Errorf("ego: include name must be string")
+				err = fmt.Errorf("include name must be string")
 				break
 			}
 			child := globals{parent: &frame.scope, owner: m, base: base, visible: plan.visible}
@@ -1968,7 +2083,7 @@ func (m *machine) run(e *Engine, w io.Writer, name string, p *program, g globals
 			name := plan.name
 			slot, ok := frame.scope.resolve(name, plan)
 			if !ok {
-				err = fmt.Errorf("ego: undefined variable %q", name)
+				err = fmt.Errorf("undefined variable %q", name)
 				break
 			}
 			if ins.op == opWriteGlobal {
@@ -1979,7 +2094,7 @@ func (m *machine) run(e *Engine, w io.Writer, name string, p *program, g globals
 		case opForIncludeLocalWrite:
 			r := value(m.pop().Interface())
 			if !r.IsValid() || (r.Kind() != reflect.Array && r.Kind() != reflect.Slice) {
-				err = fmt.Errorf("ego: for...of requires array or slice")
+				err = fmt.Errorf("for...of requires array or slice")
 				break
 			}
 			body := p.code[pc]
@@ -2001,7 +2116,7 @@ func (m *machine) run(e *Engine, w io.Writer, name string, p *program, g globals
 		case opFor:
 			r := value(m.pop().Interface())
 			if !r.IsValid() || (r.Kind() != reflect.Array && r.Kind() != reflect.Slice) {
-				err = fmt.Errorf("ego: for...of requires array or slice")
+				err = fmt.Errorf("for...of requires array or slice")
 			} else if r.Len() == 0 {
 				pc = ins.a
 			} else {
@@ -2088,7 +2203,7 @@ func (m *machine) writeMember(w io.Writer, s *localSlot, plan *fieldPlan, escape
 	}
 	v, ok := member(s.get(), key)
 	if !ok {
-		return fmt.Errorf("ego: unknown property %q", key)
+		return fmt.Errorf("unknown property %q", key)
 	}
 	return m.writeValue(w, v, escape)
 }
@@ -2198,7 +2313,7 @@ func (m *machine) call(p *callPlan, args []Value) (result any, err error) {
 	defer func() {
 		if x := recover(); x != nil {
 			result = nil
-			err = fmt.Errorf("ego: %s: panic: %v", p.name, x)
+			err = fmt.Errorf("%s: panic: %v", p.name, x)
 		}
 	}()
 	if cap(m.args) < len(args) {
@@ -2215,7 +2330,7 @@ func (m *machine) call(p *callPlan, args []Value) (result any, err error) {
 	for i, a := range args {
 		v, e := argument(a.Interface(), p.params[i])
 		if e != nil {
-			return nil, fmt.Errorf("ego: %s: argument %d: %w", p.name, i+1, e)
+			return nil, fmt.Errorf("%s: argument %d: %w", p.name, i+1, e)
 		}
 		m.args[i] = v
 	}
@@ -2232,14 +2347,14 @@ func (m *machine) callSpread(p *callPlan, start int) (Value, error) {
 	last := len(m.stack) - 1
 	seq := reflect.ValueOf(m.stack[last].Interface())
 	if !seq.IsValid() || seq.Kind() != reflect.Slice {
-		return Value{}, fmt.Errorf("ego: %s: argument before ... must be a slice", p.name)
+		return Value{}, fmt.Errorf("%s: argument before ... must be a slice", p.name)
 	}
 	if p.native == nil {
 		return m.callReflectSpread(p, m.stack[start:last], seq)
 	}
 	argc := last - start + seq.Len()
 	if p.spreadArity >= 0 && argc != p.spreadArity {
-		return Value{}, fmt.Errorf("ego: %s: expected %d arguments after expansion, got %d", p.name, p.spreadArity, argc)
+		return Value{}, fmt.Errorf("%s: expected %d arguments after expansion, got %d", p.name, p.spreadArity, argc)
 	}
 	m.dropArgs(last)
 	m.stack = slices.Grow(m.stack, seq.Len())[:last+seq.Len()]
@@ -2252,7 +2367,7 @@ func (m *machine) callSpread(p *callPlan, start int) (Value, error) {
 func (m *machine) callReflectSpread(p *callPlan, prefix []Value, seq reflect.Value) (result Value, err error) {
 	defer func() {
 		if x := recover(); x != nil {
-			result, err = Value{}, fmt.Errorf("ego: %s: panic: %v", p.name, x)
+			result, err = Value{}, fmt.Errorf("%s: panic: %v", p.name, x)
 		}
 	}()
 	fixed := len(p.params) - 1
@@ -2269,7 +2384,7 @@ func (m *machine) callReflectSpread(p *callPlan, prefix []Value, seq reflect.Val
 	for i := 0; i < fixed; i++ {
 		v, err := argument(prefix[i].Interface(), p.params[i])
 		if err != nil {
-			return Value{}, fmt.Errorf("ego: %s: argument %d: %w", p.name, i+1, err)
+			return Value{}, fmt.Errorf("%s: argument %d: %w", p.name, i+1, err)
 		}
 		args[i] = v
 	}
@@ -2287,7 +2402,7 @@ func (m *machine) callReflectSpread(p *callPlan, prefix []Value, seq reflect.Val
 			}
 			v, err := argument(input, sliceType.Elem())
 			if err != nil {
-				return Value{}, fmt.Errorf("ego: %s: argument %d after expansion: %w", p.name, fixed+i+1, err)
+				return Value{}, fmt.Errorf("%s: argument %d after expansion: %w", p.name, fixed+i+1, err)
 			}
 			tail.Index(i).Set(v)
 		}
@@ -2508,12 +2623,12 @@ func callNative(p *callPlan, args []Value) (result Value, err error) {
 	defer func() {
 		if x := recover(); x != nil {
 			result = Value{}
-			err = fmt.Errorf("ego: %s: panic: %v", p.name, x)
+			err = fmt.Errorf("%s: panic: %v", p.name, x)
 		}
 	}()
 	result, err = p.native(args)
 	if err != nil {
-		return Value{}, fmt.Errorf("ego: %s: %w", p.name, err)
+		return Value{}, fmt.Errorf("%s: %w", p.name, err)
 	}
 	return result, nil
 }
@@ -2628,7 +2743,7 @@ func native1E[A, R any](fn func(A) (R, error)) nativeBinding {
 	return nativeBinding{1, func(args []Value) (Value, error) {
 		a, e := nativeArg[A](args[0])
 		if e != nil {
-			return Value{}, fmt.Errorf("ego: argument 1: %w", e)
+			return Value{}, fmt.Errorf("argument 1: %w", e)
 		}
 		r, e := fn(a)
 		return nativeResult(r), e
@@ -2641,11 +2756,11 @@ func native2E[A, B, R any](fn func(A, B) (R, error)) nativeBinding {
 	return nativeBinding{2, func(args []Value) (Value, error) {
 		a, e := nativeArg[A](args[0])
 		if e != nil {
-			return Value{}, fmt.Errorf("ego: argument 1: %w", e)
+			return Value{}, fmt.Errorf("argument 1: %w", e)
 		}
 		b, e := nativeArg[B](args[1])
 		if e != nil {
-			return Value{}, fmt.Errorf("ego: argument 2: %w", e)
+			return Value{}, fmt.Errorf("argument 2: %w", e)
 		}
 		r, e := fn(a, b)
 		return nativeResult(r), e
@@ -2658,15 +2773,15 @@ func native3E[A, B, C, R any](fn func(A, B, C) (R, error)) nativeBinding {
 	return nativeBinding{3, func(args []Value) (Value, error) {
 		a, e := nativeArg[A](args[0])
 		if e != nil {
-			return Value{}, fmt.Errorf("ego: argument 1: %w", e)
+			return Value{}, fmt.Errorf("argument 1: %w", e)
 		}
 		b, e := nativeArg[B](args[1])
 		if e != nil {
-			return Value{}, fmt.Errorf("ego: argument 2: %w", e)
+			return Value{}, fmt.Errorf("argument 2: %w", e)
 		}
 		c, e := nativeArg[C](args[2])
 		if e != nil {
-			return Value{}, fmt.Errorf("ego: argument 3: %w", e)
+			return Value{}, fmt.Errorf("argument 3: %w", e)
 		}
 		r, e := fn(a, b, c)
 		return nativeResult(r), e
@@ -2818,12 +2933,12 @@ func binaryTyped(op token.Token, a, b Value) (Value, error) {
 				return FloatValue(x * y), nil
 			case token.QUO:
 				if y == 0 {
-					return Value{}, fmt.Errorf("ego: division by zero")
+					return Value{}, fmt.Errorf("division by zero")
 				}
 				return FloatValue(x / y), nil
 			case token.REM:
 				if y == 0 {
-					return Value{}, fmt.Errorf("ego: remainder by zero")
+					return Value{}, fmt.Errorf("remainder by zero")
 				}
 				return FloatValue(math.Mod(x, y)), nil
 			case token.LSS:

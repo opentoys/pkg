@@ -1,6 +1,6 @@
 # ego
 
-`ego` 是基于 Go 标准库的 EJS 风格模板引擎，支持预编译模板、条件、循环、子模板、Go 函数和 `io.Writer` 输出。
+`ego` 是基于 Go 标准库的 EJS 风格模板引擎，支持预编译模板、条件、循环、子模板、Go 函数、管道表达式和 `io.Writer` 输出。
 
 ```go
 import "github.com/opentoys/pkg/encoding/ego"
@@ -55,6 +55,7 @@ func main() {
 <%- trustedHTML %>                <%# 原样输出可信 HTML %>
 <%%= name %>                      <%# 输出字面量 <%= name %> %>
 <% let total = price * count %>    <%# 声明局部变量 %>
+<%= name | trim($) | upper($) %>  <%# 按顺序调用已注册函数 %>
 <% if (enabled) { %>启用<% } else { %>停用<% } %>
 <% for (const user of users) { %>
   <%= loop.index %>: <%= user.Name %>
@@ -89,6 +90,22 @@ if err := engine.RenderTo(w, "greeting", data); err != nil { // 直接写入 io.
 ```
 
 `Render` 先在内存中完成模板渲染；模板执行失败时不会写入内容，最终写入出错时仍可能发生部分写入。`RenderTo` 直接输出，发生渲染或写入错误时可能已写出部分内容。`RenderString` 返回完整字符串。
+
+## 管道函数
+
+```go
+engine := ego.New(ego.FuncMap{
+    "trim":  strings.TrimSpace,
+    "upper": strings.ToUpper,
+    "add":   ego.Native2(func(a, b int) int { return a + b }),
+})
+if err := engine.Parse("pipe", `<%= name | trim($) | upper($) %>: <%= 10 | add($, 5) %>`); err != nil {
+    return err
+}
+result, err := engine.RenderString("pipe", map[string]any{"name": " alice "}) // ALICE: 15
+```
+
+`|` 从左到右连接函数调用，`$` 表示上一阶段的结果，可以出现在参数的任意位置或多次出现；不会自动添加参数。函数仍通过 `FuncMap` 注册，`||` 仍是逻辑或。详见 [管道函数](USAGE.md#管道函数)。
 
 ## 文件系统与子模板
 

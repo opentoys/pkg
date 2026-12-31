@@ -20,7 +20,7 @@ func TestXxx(t *testing.T) {
 		},
 		"adds": func(args ...int) (n int) { return mathx.Sum(args...) },
 	})
-	err := e.Parse("name", "<h1><%= Title %></h1><s><%= adds(Args...) %></s>")
+	err := e.Parse("name", "<h1><%= Title %></h1><s><%= adds(Args...) %></s><%= 10 | add(100, $, 10) %>")
 	fmt.Println(err)
 
 	var data = struct {
