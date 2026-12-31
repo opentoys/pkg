@@ -75,8 +75,20 @@ func UniqueBy[T any, K comparable](lst []T, fn func(cur T, index int) K) []T {
 // Reduce 数组归约
 func Reduce[T any, U any](lst []T, initial U, fn func(acc U, cur T, index int) U) U {
 	result := initial
-	for i, item := range lst {
-		result = fn(result, item, i)
+	for i := range lst {
+		result = fn(result, lst[i], i)
+	}
+	return result
+}
+
+// ReduceRight 数组归约, 从数组尾部开始
+func ReduceRight[T any, U any](lst []T, initial U, fn func(acc U, cur T, index int) U) U {
+	result := initial
+	if len(lst) == 0 {
+		return result
+	}
+	for i := len(lst) - 1; i >= 0; i-- {
+		result = fn(result, lst[i], i)
 	}
 	return result
 }
