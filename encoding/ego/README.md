@@ -1,47 +1,10 @@
-# EJSVM
+# ego
 
-纯 Go 实现的 EJS 风格 Web 模板引擎，使用预编译字节码与栈式虚拟机执行模板。保留熟悉的 `<% ... %>`、`<%= ... %>`、`<%- ... %>` 语法，不依赖 Node.js、JavaScript 运行时、Go 标准库模板引擎或第三方库。
+`ego` 是基于 Go 标准库的 EJS 风格模板引擎，支持预编译模板、条件、循环、子模板、Go 函数和 `io.Writer` 输出。
 
-**Go 1.21+ · 标准库实现 · 无 unsafe · 支持流式渲染**
-
-完整语法、函数注册、嵌入文件系统、HTTP 集成、错误处理及 API 参考见 [使用文档](USAGE.md)。
-
-## 特性
-
-- 编译与执行分离：一次 Parse，重复渲染。
-- 表达式、条件、局部变量、嵌套循环、子模板与 Go 自定义函数。
-- 支持 `map`、结构体、指针、数组和切片作为数据。
-- `FuncMap` 支持普通 Go 函数、Go 可变参数函数、泛型 Native 适配器和直接注册的 `NativeFunc`。模板支持 Go 风格的切片参数展开 `fn(a, args...)`。
-- `RenderTo` 直接写入 `io.Writer`；`Render` 和 `RenderString` 提供缓冲渲染。
-- 静态模板快速路径、类型化操作数栈、共享 VM 调用帧、原子字段缓存及融合字节码。
-- 已在用户提供的 Benchmark 中观察到常见流式渲染与纯数值函数调用的 0 allocs/op（并非所有数据、函数、Writer 都能零分配）。
-
-> 这是 EJS **风格的模板语言子集**，不是完整 JavaScript 实现。模板必须是可信的应用程序代码。HTML 转义仅为普通 HTML 字符转义，而非 `html/template` 的上下文感知安全机制。
-
-## 安装
-
-当前为可直接复制的单文件 Go 包，并非已经公布的远程 Go module。
-
-在自己的 Go 项目中创建 `ejs/` 目录，把 [ejs_vm.go](ejs_vm.go) 放进去，并将 [ejs_vm_test.go](ejs_vm_test.go) 放在同一目录（可选，用于测试）。
-
-示例目录：
-
-```text
-demo/
-├── go.mod
-├── main.go
-└── ejs/
-    ├── ejs_vm.go
-    └── ejs_vm_test.go
+```go
+import "github.com/opentoys/pkg/encoding/ego"
 ```
-
-如果还没有初始化模块，在项目根目录执行：
-
-```bash
-go mod init example.com/demo
-```
-
-以下示例的导入路径 `example.com/demo/ejs` 对应上述模块；实际项目使用自己的 module 路径。如果本地包名或导入别名为 `ego`，将示例中的 `ejs` 替换为 `ego` 即可。旧版模板引擎文件若同样声明 `package ejs`，不要与当前版本重复放在同一个包内。
 
 ## 快速开始
 
@@ -53,190 +16,175 @@ import (
     "os"
     "strings"
 
-    "example.com/demo/ejs"
+    "github.com/opentoys/pkg/encoding/ego"
 )
 
 func main() {
-    engine := ejs.New(ejs.FuncMap{
-        "upper": strings.ToUpper,
-        "add": ejs.Native2(func(a, b int) int {
-            return a + b
-        }),
+    engine := ego.New(ego.FuncMap{
+        "upper": strings.ToUpper, // 注册模板中可调用的 Go 函数
     })
 
-    if err := engine.Parse("index", `
+    err := engine.Parse("users", `
 <h1><%= upper(title) %></h1>
 <% if (show) { %>
 <ul>
 <% for (const user of users) { %>
-    <li><%= loop.index + 1 %>. <%= user.Name %></li>
+  <li><%= loop.index + 1 %>. <%= user.Name %></li>
 <% } %>
 </ul>
-<% } %>
-<p>Total: <%= add(10, 20) %></p>
-`); err != nil {
+<% } %>`)
+    if err != nil {
         log.Fatal(err)
     }
 
-    type User struct{ Name string }
-
     data := map[string]any{
-        "title": "EJSVM",
+        "title": "users",
         "show":  true,
-        "users": []User{{Name: "Alice"}, {Name: "Bob"}},
+        "users": []struct{ Name string }{{Name: "Alice"}, {Name: "Bob"}},
     }
-
-    if err := engine.RenderTo(os.Stdout, "index", data); err != nil {
+    if err := engine.RenderTo(os.Stdout, "users", data); err != nil {
         log.Fatal(err)
     }
 }
 ```
 
-```bash
-go run .
+## 模板语法
+
+```html
+<%= name %>                       <%# HTML 字符转义后输出 %>
+<%- trustedHTML %>                <%# 原样输出可信 HTML %>
+<%%= name %>                      <%# 输出字面量 <%= name %> %>
+<% let total = price * count %>    <%# 声明局部变量 %>
+<% if (enabled) { %>启用<% } else { %>停用<% } %>
+<% for (const user of users) { %>
+  <%= loop.index %>: <%= user.Name %>
+<% } %>
+<%- include("header.html") %>     <%# 子模板继承当前作用域 %>
+<%- include("row.html", user) %>  <%# 向子模板传入指定数据 %>
 ```
 
-## 自定义函数
+数据可使用字符串键的 map、结构体或结构体指针；结构体字段区分大小写，不使用 JSON tag 重命名。循环支持数组和切片。`loop.index` 从 0 开始，还可使用 `loop.length`、`loop.first` 和 `loop.last`。
 
-FuncMap 可以同时注册普通函数、Go 可变参数函数、固定参数 Native、泛型 Native 和直接 NativeFunc。
+## 编译与渲染
 
 ```go
-engine := ejs.New(ejs.FuncMap{
-    // 普通 Go 函数：常见签名自动走原生调用路径
-    "upper": strings.ToUpper,
+engine := ego.New()
+if err := engine.Parse("greeting", "<p><%= name %></p>"); err != nil { // 编译字符串模板
+    return err
+}
 
-    // 普通 Go 可变参数函数
-    "join": func(parts ...string) string {
-        return strings.Join(parts, ",")
-    },
+data := map[string]any{"name": "<Alice>"}
+text, err := engine.RenderString("greeting", data) // 返回 "<p>&lt;Alice&gt;</p>"
+if err != nil {
+    return err
+}
+_ = text
 
-    // 泛型适配器：固定参数，自动转换类型
-    "add": ejs.Native2(func(a, b int) int {
-        return a + b
-    }),
+if err := engine.Render(w, "greeting", data); err != nil { // 渲染成功后写入 io.Writer
+    return err
+}
+if err := engine.RenderTo(w, "greeting", data); err != nil { // 直接写入 io.Writer
+    return err
+}
+```
 
-    // 直接原生函数：任意数量参数
-    "sum": func(args []ejs.Value) (ejs.Value, error) {
+`Render` 先在内存中完成模板渲染；模板执行失败时不会写入内容，最终写入出错时仍可能发生部分写入。`RenderTo` 直接输出，发生渲染或写入错误时可能已写出部分内容。`RenderString` 返回完整字符串。
+
+## 文件系统与子模板
+
+```go
+//go:embed templates/*.html
+var templates embed.FS
+
+engine := ego.New()
+if err := engine.ParseFS(templates, "templates/*.html"); err != nil { // 名称保留路径
+    return err
+}
+if err := engine.Render(w, "templates/index.html", data); err != nil {
+    return err
+}
+```
+
+```html
+<!-- templates/index.html -->
+<h1><%= title %></h1>
+<% for (const user of users) { %>
+  <%- include("templates/user.html", user) %>
+<% } %>
+```
+
+```html
+<!-- templates/user.html：以传入的 user 作为数据 -->
+<p><%= Name %></p>
+```
+
+`ParseFS` 接受 `fs.FS` 和一个或多个 glob 模式；也可使用 `os.DirFS`。使用 `include` 时，子模板名称必须与 `Parse` 或 `ParseFS` 注册的名称一致。若批量解析中途失败，之前已成功解析的模板仍会保留。
+
+## 注册 Go 函数
+
+```go
+engine := ego.New(ego.FuncMap{
+    "upper": strings.ToUpper, // 普通 Go 函数
+    "join": func(parts ...string) string { return strings.Join(parts, ", ") },
+    "add": ego.Native2(func(a, b int) int { return a + b }), // 固定参数适配器
+    "sum": ego.NativeFunc(func(args []ego.Value) (ego.Value, error) {
         var total float64
         for _, arg := range args {
             n, ok := arg.Float64()
             if !ok {
-                return ejs.Value{}, fmt.Errorf("sum: expected number")
+                return ego.Value{}, fmt.Errorf("sum: expected number")
             }
             total += n
         }
-        return ejs.FloatValue(total), nil
-    },
+        return ego.FloatValue(total), nil
+    }),
 })
 ```
 
 ```html
 <%= upper("hello") %>
-<%= join("Go", "VM", "EJS") %>
-<%= add(100, 200) %>
-<%= sum() %>
-<%= sum(1, 2, 3, 4) %>
+<%= join("Go", "ego") %>
+<%= add(1, 2) %>
+<%= sum(1, 2, 3) %>
 <%= sum(100, numbers...) %>
 ```
 
-| 注册方式 | 参数数量 | 调用方式 |
-|---|---|---|
-| 普通 Go 函数 | 根据函数签名 | 自动原生或反射 |
-| Go 可变参数函数 | 最少固定前缀数量 | 反射 |
-| NativeFunc / func([]Value) (Value, error) | 不限制；函数内部检查 | 原生调用 |
-| Native(n, fn) | 固定 n 个；编译期校验 | 原生调用 |
-| Native0～Native3 / Native0E～Native3E | 固定数量；编译期校验 | 原生调用，自动类型转换 |
+`ego.New` 内置 `len` 和 `str`，也可通过 `FuncMap` 注册普通函数、可变参数函数、`NativeFunc`、`Native` 及 `Native0`～`Native3` / `Native0E`～`Native3E`。`NativeFunc` 的参数切片仅在回调期间有效；函数中的错误会返回给渲染调用方。
 
-直接注册 NativeFunc 与 Native(n, fn) 共用原生执行路径。参数切片由 VM 临时借出，回调只能在本次调用内读取。如果数据中的 `numbers` 是 `[]int{2, 3}`，`sum(100, numbers...)` 输出 `105`。
+## HTTP 使用
 
-详细参数校验、Value 类型及性能约定见 [Go 函数注册](USAGE.md#5-go-函数注册)。
+```go
+engine := ego.New()
+if err := engine.Parse("home", "<h1><%= title %></h1>"); err != nil {
+    return err
+}
 
-## 模板语法一览
-
-| 语法 | 说明 |
-|---|---|
-| `<%= name %>` | HTML 字符转义后输出 |
-| `<%- html %>` | 原样输出（仅用于可信 HTML） |
-| `<%# comment %>` | 模板注释 |
-| `<%%` | 输出字面量 `<%` |
-| `<% let total = price * count %>` | 局部变量声明 |
-| `<% if (enabled) { %>...<% } %>` | 条件分支 |
-| `<% for (const item of items) { %>...<% } %>` | 遍历数组或切片 |
-| `<%= helper(a, b) %>` | 普通或原生 Go 函数调用 |
-| `<%- include("header.ejs") %>` | 继承作用域的子模板 |
-| `<%- include("row.ejs", item) %>` | 显式传入数据的子模板 |
-
-## API 概览
-
-| API | 作用 |
-|---|---|
-| `New(maps ...FuncMap) *Engine` | 创建引擎；注册函数 |
-| `Parse(name, source string) error` | 编译字符串模板 |
-| `ParseFS(fsys fs.FS, patterns ...string) error` | 读取并编译文件系统中的模板 |
-| `RenderTo(w io.Writer, name string, data any) error` | 流式直接输出 |
-| `Render(w io.Writer, name string, data any) error` | 完整渲染成功后写入 Writer |
-| `RenderString(name string, data any) (string, error)` | 返回渲染字符串 |
-| `Disassemble(name string) (string, error)` | 查看字节码和融合指令 |
-
-启动时统一创建、注册函数和编译模板。编译完成后，一个引擎可被多个 goroutine 并发渲染；渲染期间不要调用 Parse，也不要修改共享数据或其引用的内容。
-
-## 性能
-
-架构：
-
-```text
-模板源码 → 标签解析 → 表达式 AST → 字节码 / 特化指令 → VM → io.Writer
-                                                   ├─ 共享调用帧
-                                                   ├─ 类型化 Value 栈
-                                                   └─ 字段访问缓存
+http.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
+    data := map[string]any{"title": "Hello"}
+    html, err := engine.RenderString("home", data) // 先渲染，避免模板错误时输出半页
+    if err != nil {
+        http.Error(w, "template rendering failed", http.StatusInternalServerError)
+        return
+    }
+    w.Header().Set("Content-Type", "text/html; charset=utf-8")
+    _, _ = io.WriteString(w, html)
+})
 ```
 
-以下为用户提供的当前版本 **单次 Stream Benchmark 样本**，耗时单位均为 ns/op，输出到 `io.Discard`，模板已编译和预热。
+## API 速查
 
-| 场景 | EJSVM ns/op | html/template ns/op | text/template ns/op | EJSVM B/op | EJSVM allocs/op |
-|---|---:|---:|---:|---:|---:|
-| Static | 137.2 | 644.6 | 232.5 | 0 | 0 |
-| Variable | 455.6 | 2,803 | 877.1 | 0 | 0 |
-| Escape | 1,065 | 6,186 | 6,355 | 0 | 0 |
-| NativeAdd | 1,023 | 10,811 | 4,348 | 0 | 0 |
-| NativeNested | 1,252 | 10,060 | 6,343 | 0 | 0 |
-| Loop100 | 108,220 | 984,575 | 319,429 | 3 | 0 |
-| Loop1000 | 1,094,165 | 12,583,358 | 1,744,353 | 36 | 0 |
-| Include | 1,196 | 5,629 | 1,959 | 0 | 0 |
-| IncludeLoop | 138,838 | 1,166,532 | 386,960 | 5 | 0 |
-| IncludeLoop1000 | 1,522,160 | 16,449,005 | 3,828,525 | 166 | 0 |
-| Page | 111,283 | 1,013,741 | 333,348 | 25 | 1 |
+| API | 用途 |
+| --- | --- |
+| `New(maps ...FuncMap) *Engine` | 创建引擎并注册函数 |
+| `(*Engine).Parse(name, source string) error` | 编译字符串模板；同名模板会被替换 |
+| `(*Engine).ParseFS(fsys fs.FS, patterns ...string) error` | 编译文件系统中匹配的模板 |
+| `(*Engine).Render(w io.Writer, name string, data any) error` | 缓冲渲染并写入 |
+| `(*Engine).RenderTo(w io.Writer, name string, data any) error` | 直接渲染到 writer |
+| `(*Engine).RenderString(name string, data any) (string, error)` | 返回渲染结果 |
+| `(*Engine).Disassemble(name string) (string, error)` | 查看模板字节码 |
+| `Native`、`Native0`～`Native3`、`Native0E`～`Native3E` | 包装原生函数 |
+| `ValueOf`、`IntValue`、`FloatValue` 等 | 构造 `NativeFunc` 使用的 `Value` |
 
-这些结果来自用户提供的共享 VM 版本实测。表中的 NativeAdd、NativeNested 使用普通原生调用路径，直接 NativeFunc 注册与切片展开尚未单独测量。CPU、Go 版本和运行负载都会影响结果。`0 allocs/op` 为 Benchmark 的平均整数统计。标准库 HTML 模板提供上下文感知转义，表中的对比衡量指定用例的渲染开销。
+模板编译完成后，同一个引擎可并发渲染；渲染期间不要调用 `Parse`、`ParseFS` 或修改共享数据。
 
-## 测试
-
-从项目根目录运行（如果把引擎作为单独 module 使用，则可改为 `./...`）：
-
-```bash
-go test ./ejs
-go test -race ./ejs
-
-# 稳态渲染：标准库对比、流式与缓冲模式
-go test ./ejs -run '^$' -bench '^BenchmarkTemplates$' -benchmem -cpu=1 -count=5
-
-# 原生函数适配
-go test ./ejs -run '^$' -bench '^BenchmarkNativeFunctions$' -benchmem
-
-# 冷启动 / 预编译
-go test ./ejs -run '^$' -bench '^BenchmarkTemplatesCompile$' -benchmem
-
-# 并发渲染
-go test ./ejs -run '^$' -bench '^BenchmarkTemplatesParallel$' -benchmem -cpu=1,4,8
-```
-
-## 使用限制
-
-- 不执行任意 JavaScript 或 Go 代码；不支持 JS 对象/数组字面量、箭头函数、传统三段式 for、while、赋值更新、管道和模板字符串插值。
-- 没有自动转义 HTML 属性上下文、URL、JavaScript 或 CSS 的机制；不应直接用不可信输入构造这些上下文。
-- 循环只遍历数组和切片；map 不支持直接 for...of 遍历。
-- 不提供模板自动重载或并发 Parse；需要热更新时可在独立 Engine 上重新编译后原子替换。
-- 原生函数支持受控的 Go 类型转换；复杂类型与一般函数仍可能使用反射和分配。
-- 缓冲渲染和生成新字符串的函数通常需要分配。
-
-更多示例及完整约定见 [USAGE.md](USAGE.md)。
+`ego` 使用 EJS 风格语法，但不是完整 JavaScript 实现；模板应为可信的应用代码。`<%=` 只转义普通 HTML 字符，不提供 `html/template` 的 URL、JavaScript、CSS 等上下文感知转义。完整语法与类型说明见 [USAGE.md](USAGE.md)。

@@ -1,6 +1,6 @@
-# EJSVM 使用文档
+# ego 使用文档
 
-本文涵盖共享 VM、直接 NativeFunc 注册与 Go 风格参数展开。示例使用包名 ejs。项目简介、安装和 Benchmark 数据见 [README.md](README.md)。
+本文介绍 `ego` 的模板语法、数据访问、函数注册及渲染接口。示例使用 `github.com/opentoys/pkg/encoding/ego`；快速入门见 [README.md](README.md)。
 
 ## 目录
 
@@ -11,7 +11,7 @@
 - [5. Go 函数注册](#5-go-函数注册)
 - [6. 子模板](#6-子模板)
 - [7. 文件系统和 Web 集成](#7-文件系统和-web-集成)
-- [8. 性能与字节码](#8-性能与字节码)
+- [8. 查看字节码](#8-查看字节码)
 - [9. 错误、并发和安全](#9-错误并发和安全)
 - [10. 完整 API 速查](#10-完整-api-速查)
 
@@ -20,9 +20,9 @@
 ### 创建和编译
 
 ```go
-engine := ejs.New()
+engine := ego.New()
 
-if err := engine.Parse("index.ejs", "<h1><%= title %></h1>"); err != nil {
+if err := engine.Parse("index.ego", "<h1><%= title %></h1>"); err != nil {
     return err
 }
 ```
@@ -37,13 +37,13 @@ if err := engine.Parse("index.ejs", "<h1><%= title %></h1>"); err != nil {
 data := map[string]any{"title": "Hello <Go>"}
 
 // 高性能流式输出。
-err := engine.RenderTo(os.Stdout, "index.ejs", data)
+err := engine.RenderTo(os.Stdout, "index.ego", data)
 
 // 先渲染到内部缓冲区，成功后写入 Writer。
-err = engine.Render(os.Stdout, "index.ejs", data)
+err = engine.Render(os.Stdout, "index.ego", data)
 
 // 返回完整字符串。
-html, err := engine.RenderString("index.ejs", data)
+html, err := engine.RenderString("index.ego", data)
 ```
 
 | 方法 | 行为 | 出现模板运行错误 | 适合场景 |
@@ -250,7 +250,7 @@ data := Page{
 ### 普通函数（保持现有 Go 工作流）
 
 ```go
-engine := ejs.New(ejs.FuncMap{
+engine := ego.New(ego.FuncMap{
     "upper": strings.ToUpper,
     "trim":  strings.TrimSpace,
 
@@ -289,15 +289,15 @@ engine := ejs.New(ejs.FuncMap{
 ### 泛型原生适配器（推荐用于常见固定参数函数）
 
 ```go
-engine := ejs.New(ejs.FuncMap{
-    "baseScore": ejs.Native0(func() int {
+engine := ego.New(ego.FuncMap{
+    "baseScore": ego.Native0(func() int {
         return 100
     }),
-    "trim": ejs.Native1(strings.TrimSpace),
-    "add": ejs.Native2(func(a, b int) int {
+    "trim": ego.Native1(strings.TrimSpace),
+    "add": ego.Native2(func(a, b int) int {
         return a + b
     }),
-    "clamp": ejs.Native3(func(n, lo, hi int) int {
+    "clamp": ego.Native3(func(n, lo, hi int) int {
         if n < lo {
             return lo
         }
@@ -306,7 +306,7 @@ engine := ejs.New(ejs.FuncMap{
         }
         return n
     }),
-    "divide": ejs.Native2E(func(a, b int) (int, error) {
+    "divide": ego.Native2E(func(a, b int) (int, error) {
         if b == 0 {
             return 0, errors.New("division by zero")
         }
@@ -341,16 +341,16 @@ engine := ejs.New(ejs.FuncMap{
 固定参数数量不限于 0～3；需要手动检查类型或超过三个固定参数的函数，可以使用 `Native(arity, fn)`。arity 必须与模板中的实际参数数量一致，由 Parse 阶段校验。
 
 ```go
-engine := ejs.New(ejs.FuncMap{
-    "inc": ejs.Native(1, func(args []ejs.Value) (ejs.Value, error) {
+engine := ego.New(ego.FuncMap{
+    "inc": ego.Native(1, func(args []ego.Value) (ego.Value, error) {
         n, ok := args[0].Int64()
         if !ok {
-            return ejs.Value{}, fmt.Errorf("inc: integer required")
+            return ego.Value{}, fmt.Errorf("inc: integer required")
         }
         if n == (1<<63)-1 {
-            return ejs.Value{}, fmt.Errorf("inc: integer overflow")
+            return ego.Value{}, fmt.Errorf("inc: integer overflow")
         }
-        return ejs.Int64Value(n + 1), nil
+        return ego.Int64Value(n + 1), nil
     }),
 })
 ```
@@ -372,42 +372,42 @@ FuncMap 可以直接注册 `NativeFunc` 或签名完全相同的 `func([]Value) 
 两种写法都有效：
 
 ```go
-engine := ejs.New(ejs.FuncMap{
+engine := ego.New(ego.FuncMap{
     // 无数量限制：可以传入零个或多个参数
-    "sum": func(args []ejs.Value) (ejs.Value, error) {
+    "sum": func(args []ego.Value) (ego.Value, error) {
         var total float64
         for _, arg := range args {
             n, ok := arg.Float64()
             if !ok {
-                return ejs.Value{}, fmt.Errorf("sum: expected number")
+                return ego.Value{}, fmt.Errorf("sum: expected number")
             }
             total += n
         }
-        return ejs.FloatValue(total), nil
+        return ego.FloatValue(total), nil
     },
 
     // 显式 NativeFunc 类型，函数自己的最少参数约束
-    "max": ejs.NativeFunc(func(args []ejs.Value) (ejs.Value, error) {
+    "max": ego.NativeFunc(func(args []ego.Value) (ego.Value, error) {
         if len(args) == 0 {
-            return ejs.Value{}, fmt.Errorf("max: requires at least one argument")
+            return ego.Value{}, fmt.Errorf("max: requires at least one argument")
         }
 
         result, ok := args[0].Float64()
         if !ok {
-            return ejs.Value{}, fmt.Errorf("max: expected number")
+            return ego.Value{}, fmt.Errorf("max: expected number")
         }
 
         for _, arg := range args[1:] {
             n, ok := arg.Float64()
             if !ok {
-                return ejs.Value{}, fmt.Errorf("max: expected number")
+                return ego.Value{}, fmt.Errorf("max: expected number")
             }
             if n > result {
                 result = n
             }
         }
 
-        return ejs.FloatValue(result), nil
+        return ego.FloatValue(result), nil
     }),
 })
 ```
@@ -426,21 +426,21 @@ engine := ejs.New(ejs.FuncMap{
 例如 `join(sep, parts...)`，至少需要分隔符参数：
 
 ```go
-"join": func(args []ejs.Value) (ejs.Value, error) {
+"join": func(args []ego.Value) (ego.Value, error) {
     if len(args) < 1 {
-        return ejs.Value{}, fmt.Errorf("join: separator required")
+        return ego.Value{}, fmt.Errorf("join: separator required")
     }
 
     sep, ok := args[0].AsString()
     if !ok {
-        return ejs.Value{}, fmt.Errorf("join: expected string separator")
+        return ego.Value{}, fmt.Errorf("join: expected string separator")
     }
 
     var b strings.Builder
     for i, arg := range args[1:] {
         part, ok := arg.AsString()
         if !ok {
-            return ejs.Value{}, fmt.Errorf("join: expected string argument %d", i+2)
+            return ego.Value{}, fmt.Errorf("join: expected string argument %d", i+2)
         }
         if i > 0 {
             b.WriteString(sep)
@@ -448,7 +448,7 @@ engine := ejs.New(ejs.FuncMap{
         b.WriteString(part)
     }
 
-    return ejs.StringValue(b.String()), nil
+    return ego.StringValue(b.String()), nil
 },
 ```
 
@@ -485,7 +485,7 @@ engine := ejs.New(ejs.FuncMap{
 
 直接 NativeFunc 与 Native(n, fn) 共享原生调用路径。普通调用直接借用操作数栈中的参数。带 `args...` 的调用通过 `CALL_SPREAD` 将切片元素追加到操作数栈，再把参数视图交给回调。栈容量不足时可能扩容。
 
-它省去泛型自动转换层，但仍需回调自行进行参数检查，实际耗时取决于具体实现。这项增量调整尚未单独运行 Benchmark，不能将既有实测数据直接视为新注册方式的实测结果。
+原生回调需要自行检查参数数量及类型。
 
 原生回调并不自动等于纯函数。若循环或子模板中实际调用了 Go helper（包括直接 NativeFunc），编译器可能为保护原有快照语义而关闭相应借用优化。仅注册而未调用的函数不会影响其他模板的快速执行路径。
 
@@ -515,16 +515,16 @@ bool 返回值指示该类型读取或转换是否成功。整数读取只接受
 ### 继承当前作用域
 
 ```go
-if err := engine.Parse("header.ejs", "<h1><%= title %></h1>"); err != nil {
+if err := engine.Parse("header.ego", "<h1><%= title %></h1>"); err != nil {
     return err
 }
-if err := engine.Parse("index.ejs", `<%- include("header.ejs") %>`); err != nil {
+if err := engine.Parse("index.ego", `<%- include("header.ego") %>`); err != nil {
     return err
 }
 ```
 
 ```go
-out, err := engine.RenderString("index.ejs", map[string]any{
+out, err := engine.RenderString("index.ego", map[string]any{
     "title": "Hello",
 })
 ```
@@ -545,10 +545,10 @@ type User struct {
     Score int
 }
 
-if err := engine.Parse("row.ejs", `<li><%= Name %>: <%= Score %></li>`); err != nil {
+if err := engine.Parse("row.ego", `<li><%= Name %>: <%= Score %></li>`); err != nil {
     return err
 }
-if err := engine.Parse("index.ejs", `<ul><% for (const user of users) { %><%- include("row.ejs", user) %><% } %></ul>`); err != nil {
+if err := engine.Parse("index.ego", `<ul><% for (const user of users) { %><%- include("row.ego", user) %><% } %></ul>`); err != nil {
     return err
 }
 ```
@@ -560,7 +560,7 @@ data := map[string]any{
         {Name: "Bob", Score: 90},
     },
 }
-html, err := engine.RenderString("index.ejs", data)
+html, err := engine.RenderString("index.ego", data)
 ```
 
 输出：
@@ -575,10 +575,10 @@ html, err := engine.RenderString("index.ejs", data)
 
 | 模板写法 | 行为 |
 |---|---|
-| `<%- include("row.ejs") %>` | 直接输出到当前 Writer |
-| `<%- include("row.ejs", user) %>` | 直接输出；满足条件时可借用局部字段 |
-| `<%= include("row.ejs", user) %>` | 先渲染子模板字符串，再对整个片段转义 |
-| `<% let fragment = include("row.ejs", user) %>` | 取得子模板字符串 |
+| `<%- include("row.ego") %>` | 直接输出到当前 Writer |
+| `<%- include("row.ego", user) %>` | 直接输出；满足条件时可借用局部字段 |
+| `<%= include("row.ego", user) %>` | 先渲染子模板字符串，再对整个片段转义 |
+| `<% let fragment = include("row.ego", user) %>` | 取得子模板字符串 |
 | `<%- include(partName, user) %>` | 支持动态模板名称；走普通 include 路径 |
 
 子模板本身的未转义 HTML 标签通常使用 raw include 插入，但子模板内部来自数据的 HTML 文本应继续使用 `<%= ... %>`。
@@ -588,7 +588,7 @@ html, err := engine.RenderString("index.ejs", data)
 ### 循环子模板快速路径
 
 ```html
-<% for (const user of users) { %><%- include("row.ejs", user) %><% } %>
+<% for (const user of users) { %><%- include("row.ego", user) %><% } %>
 ```
 
 编译器可以生成 `INCLUDE_LOCAL_WRITE`；如果循环体只有这条 include，且参数为当前循环项，可进一步生成 `FOR_INCLUDE_LOCAL_WRITE`。循环体的额外空白文本也属于输出，可能使超级指令融合条件不再满足，但一般 direct include 仍可使用。
@@ -604,36 +604,35 @@ html, err := engine.RenderString("index.ejs", data)
 ```text
 demo/
 ├── main.go
-├── ejs/
 └── templates/
-    ├── index.ejs
+    ├── index.ego
     └── partials/
-        └── row.ejs
+        └── row.ego
 ```
 
 ```go
-engine := ejs.New()
+engine := ego.New()
 
 if err := engine.ParseFS(
     os.DirFS("templates"),
-    "*.ejs",
-    "partials/*.ejs",
+    "*.ego",
+    "partials/*.ego",
 ); err != nil {
     return err
 }
 ```
 
-模板名称分别是 `index.ejs`、`partials/row.ejs`。因此 index 中引用：
- 
+模板名称分别是 `index.ego`、`partials/row.ego`。因此 index 中引用：
+
 ```html
-<%- include("partials/row.ejs", user) %>
+<%- include("partials/row.ego", user) %>
 ```
 
 ParseFS 使用 Go 标准库 fs.Glob。需要列出对应匹配模式，不要依赖 `**` 自动递归扫描；任一 pattern 未匹配文件时返回错误。加载中途失败可能已注册之前成功的模板，因此建议启动失败时重新创建 Engine，或直接退出。
 
 ### embed.FS + net/http（完整示例）
 
-沿用上面的目录结构，把以下代码保存为 main.go。模块路径根据自己的 go.mod 修改。
+沿用上面的目录结构，使用 `embed.FS` 加载模板并通过 HTTP 输出。
 
 ```go
 package main
@@ -645,7 +644,7 @@ import (
     "log"
     "net/http"
 
-    "example.com/demo/ejs"
+    "github.com/opentoys/pkg/encoding/ego"
 )
 
 //go:embed templates
@@ -657,14 +656,14 @@ type User struct {
 }
 
 func main() {
-    engine := ejs.New()
+    engine := ego.New()
 
     templates, err := fs.Sub(files, "templates")
     if err != nil {
         log.Fatal(err)
     }
 
-    if err := engine.ParseFS(templates, "*.ejs", "partials/*.ejs"); err != nil {
+    if err := engine.ParseFS(templates, "*.ego", "partials/*.ego"); err != nil {
         log.Fatal(err)
     }
 
@@ -680,7 +679,7 @@ func main() {
         }
 
         // 渲染成功后才写状态和响应体，避免模板错误产生半页。
-        body, err := engine.RenderString("index.ejs", data)
+        body, err := engine.RenderString("index.ego", data)
         if err != nil {
             log.Printf("render index: %v", err)
             http.Error(w, "Internal Server Error", http.StatusInternalServerError)
@@ -697,7 +696,7 @@ func main() {
 }
 ```
 
-templates/index.ejs：
+templates/index.ego：
 
 ```html
 <!doctype html>
@@ -711,13 +710,13 @@ templates/index.ejs：
     <% if (len(users) == 0) { %>
         <p>暂无用户</p>
     <% } else { %>
-        <ul><% for (const user of users) { %><%- include("partials/row.ejs", user) %><% } %></ul>
+        <ul><% for (const user of users) { %><%- include("partials/row.ego", user) %><% } %></ul>
     <% } %>
 </body>
 </html>
 ```
 
-templates/partials/row.ejs：
+templates/partials/row.ego：
 
 ```html
 <li><%= Name %>：<%= Score %></li>
@@ -727,7 +726,7 @@ templates/partials/row.ejs：
 
 ```go
 w.Header().Set("Content-Type", "text/html; charset=utf-8")
-if err := engine.RenderTo(w, "index.ejs", data); err != nil {
+if err := engine.RenderTo(w, "index.ego", data); err != nil {
     log.Printf("stream failed: %v", err)
     // 响应可能已经开始发送；不要再无条件调用 http.Error。
 }
@@ -735,12 +734,12 @@ if err := engine.RenderTo(w, "index.ejs", data); err != nil {
 
 RenderTo 不保证实时网络刷新；实际缓冲、连接断开和取消行为取决于 Writer、HTTP 服务器及中间件，模板引擎没有专门的 context.Context 渲染接口。
 
-## 8. 性能与字节码
+## 8. 查看字节码
 
 ### 查看编译出的指令
 
 ```go
-listing, err := engine.Disassemble("index.ejs")
+listing, err := engine.Disassemble("index.ego")
 if err != nil {
     return err
 }
@@ -772,26 +771,6 @@ fmt.Println(listing)
 
 实际是否零分配与数据类型、Writer（是否实现 io.StringWriter 等）、sync.Pool 命中情况、执行表达式、缓存预热和 Go 版本有关。RenderString / Render 的动态输出需要缓冲，不能期待所有场景都为 0。
 
-### 性能测试与诊断
-
-```bash
-go test ./ejs -v -run 'Test.*ZeroAllocation'
-go test ./ejs -run '^$' -bench '^BenchmarkTemplates$' -benchmem -cpu=1 -count=5
-
-# 重点对比 IncludeLoop、IncludeLoop1000
-go test ./ejs -run '^$' -bench '^BenchmarkTemplates$/^IncludeLoop.*$' -benchmem -cpu=1 -count=5
-
-# 原生与反射调用
-go test ./ejs -run '^$' -bench '^BenchmarkNativeFunctions$' -benchmem -cpu=1 -count=5
-
-# CPU / 内存分析
-go test ./ejs -run '^$' -bench '^BenchmarkTemplates$/^IncludeLoop1000$/^Stream$/^EJSVM$' -cpuprofile cpu.pprof -memprofile mem.pprof
-go tool pprof -top cpu.pprof
-go tool pprof -top -alloc_space mem.pprof
-```
-
-建议使用相同机器、Go 版本、输入数据和输出模式多次运行，避免将流式渲染与缓冲渲染混在一起比较。BenchmarkTemplates 会先验证对应 EJSVM、HTMLTemplate、TextTemplate 的输出与测试用例一致，但它不是对全部模板语法、上下文安全能力或数据类型的等价性证明。
-
 ## 9. 错误、并发和安全
 
 ### 常见错误
@@ -816,12 +795,12 @@ go tool pprof -top -alloc_space mem.pprof
 - Engine 并发渲染：支持，前提是所有 Parse 已完成。
 - Parse / ParseFS 与 Render 并发：不支持。
 - 数据及函数：并发期间应只读或由调用方保证同步，不能修改被借用的切片或结构体；不要并发复用不安全的同一个 Writer。
-- 如需热更新，构建新的 Engine，成功 ParseFS 后使用 atomic.Pointer[ejs.Engine] 或 RWMutex 替换旧 Engine 的引用。已开始的请求继续使用旧实例。
+- 如需热更新，构建新的 Engine，成功 ParseFS 后使用 atomic.Pointer[ego.Engine] 或 RWMutex 替换旧 Engine 的引用。已开始的请求继续使用旧实例。
 - 不要复制已经使用过的 Engine 值；以 *Engine 传递。
 
 ### HTML 安全边界
 
-EJSVM 不是不可信模板沙箱。只允许开发者控制模板源码和已注册函数。用户输入应作为 data 传入而不是拼接进入模板源码。
+ego 不是不可信模板沙箱。只允许开发者控制模板源码和已注册函数。用户输入应作为 data 传入而不是拼接进入模板源码。
 
 ```html
 <!-- 推荐：用户输入作为普通 HTML 文本 -->
@@ -881,4 +860,4 @@ func (v Value) AsString() (string, bool)
 func (v Value) Bool() (bool, bool)
 ```
 
-以上为接口声明速查，不是需要再次复制进源码的实现。使用示例中的短代码片段也假定已导入对应的标准库与项目中的 ejs 包，并处于返回 error 的函数或其他合适的上下文中。
+以上为接口声明速查，不是需要再次复制进源码的实现。使用示例中的短代码片段也假定已导入对应的标准库与项目中的 ego 包，并处于返回 error 的函数或其他合适的上下文中。
