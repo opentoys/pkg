@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/opentoys/pkg/runtimex"
+	"github.com/opentoys/pkg/slicex"
 )
 
 func Split(s, sep string) (srr []string) {
@@ -31,36 +32,10 @@ func Equal(x, y string) (ok bool) {
 // Sub 模拟 JS 的 str.substring(start, end)
 //
 // 如果只传一个参数，等价于 str.substring(start)
-func Sub(s string, start int, end ...int) string {
-	runes := []rune(s)
-	length := len(runes)
-
-	if start < 0 { // 1. 修正 start 边界：[0, length]
-		start = 0
-	} else if start > length {
-		start = length
-	}
-
-	e := length // 2. 处理可选的 end 参数，默认值为 length
-	if len(end) > 0 {
-		e = end[0]
-		if e < 0 {
-			e = 0
-		} else if e > length {
-			e = length
-		}
-	}
-
-	if start > e { // 3. JS 特性：如果 start > end，自动交换两者
-		start, e = e, start
-	}
-	return string(runes[start:e])
-}
+func Sub(s string, start int, end ...int) string { return string(slicex.Sub([]rune(s), start, end...)) }
 
 // Utf8Length utf8字节长度
-func Utf8Length(s string) int {
-	return len([]rune(s))
-}
+func Utf8Length(s string) int { return len([]rune(s)) }
 
 // ToFixed 模拟 JavaScript Number.toFixed
 //
