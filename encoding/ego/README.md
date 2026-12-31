@@ -11,7 +11,7 @@
 - 编译与执行分离：一次 Parse，重复渲染。
 - 表达式、条件、局部变量、嵌套循环、子模板与 Go 自定义函数。
 - 支持 `map`、结构体、指针、数组和切片作为数据。
-- `FuncMap` 兼容普通 Go 函数、Go 可变参数函数、泛型 Native 适配器及直接注册的 `NativeFunc`（需应用新版 bindCall）。
+- `FuncMap` 支持普通 Go 函数、Go 可变参数函数、泛型 Native 适配器和直接注册的 `NativeFunc`。模板支持 Go 风格的切片参数展开 `fn(a, args...)`。
 - `RenderTo` 直接写入 `io.Writer`；`Render` 和 `RenderString` 提供缓冲渲染。
 - 静态模板快速路径、类型化操作数栈、共享 VM 调用帧、原子字段缓存及融合字节码。
 - 已在用户提供的 Benchmark 中观察到常见流式渲染与纯数值函数调用的 0 allocs/op（并非所有数据、函数、Writer 都能零分配）。
@@ -22,7 +22,7 @@
 
 当前为可直接复制的单文件 Go 包，并非已经公布的远程 Go module。
 
-在自己的 Go 项目中创建 `ego/` 目录，把 [ego_vm.go](ego_vm.go) 放进去，并将 [ego_vm_test.go](ego_vm_test.go) 放在同一目录（可选，用于测试）。
+在自己的 Go 项目中创建 `ejs/` 目录，把 [ejs_vm.go](ejs_vm.go) 放进去，并将 [ejs_vm_test.go](ejs_vm_test.go) 放在同一目录（可选，用于测试）。
 
 示例目录：
 
@@ -30,20 +30,18 @@
 demo/
 ├── go.mod
 ├── main.go
-└── ego/
-    ├── ego_vm.go
-    └── ego_vm_test.go
+└── ejs/
+    ├── ejs_vm.go
+    └── ejs_vm_test.go
 ```
 
 如果还没有初始化模块，在项目根目录执行：
 
 ```bash
-go mod init github.com/opentoys/pkg/encoding/ego
+go mod init example.com/demo
 ```
 
-以下示例的导入路径 `github.com/opentoys/pkg/encoding/ego` 对应上述模块；实际项目使用自己的 module 路径。如果本地包名或导入别名为 `ego`，将示例中的 `ego` 替换为 `ego` 即可。旧版模板引擎文件若同样声明 `package ego`，不要与当前版本重复放在同一个包内。
-
-> 版本说明：本文新增的直接 NativeFunc 注册方式基于最新讨论的 bindCall 修改。如果仍使用此前下载的源码，请先按 [使用文档中的升级说明](USAGE.md#旧版源码升级) 更新 bindCall；本次文档更新不修改引擎源码。
+以下示例的导入路径 `example.com/demo/ejs` 对应上述模块；实际项目使用自己的 module 路径。如果本地包名或导入别名为 `ego`，将示例中的 `ejs` 替换为 `ego` 即可。旧版模板引擎文件若同样声明 `package ejs`，不要与当前版本重复放在同一个包内。
 
 ## 快速开始
 
@@ -55,13 +53,13 @@ import (
     "os"
     "strings"
 
-    "github.com/opentoys/pkg/encoding/ego"
+    "example.com/demo/ejs"
 )
 
 func main() {
-    engine := ego.New(ego.FuncMap{
+    engine := ejs.New(ejs.FuncMap{
         "upper": strings.ToUpper,
-        "add": ego.Native2(func(a, b int) int {
+        "add": ejs.Native2(func(a, b int) int {
             return a + b
         }),
     })
@@ -103,7 +101,7 @@ go run .
 FuncMap 可以同时注册普通函数、Go 可变参数函数、固定参数 Native、泛型 Native 和直接 NativeFunc。
 
 ```go
-engine := ego.New(ego.FuncMap{
+engine := ejs.New(ejs.FuncMap{
     // 普通 Go 函数：常见签名自动走原生调用路径
     "upper": strings.ToUpper,
 
@@ -113,21 +111,21 @@ engine := ego.New(ego.FuncMap{
     },
 
     // 泛型适配器：固定参数，自动转换类型
-    "add": ego.Native2(func(a, b int) int {
+    "add": ejs.Native2(func(a, b int) int {
         return a + b
     }),
 
-    // 直接原生函数：任意数量参数（新版 bindCall）
-    "sum": func(args []ego.Value) (ego.Value, error) {
+    // 直接原生函数：任意数量参数
+    "sum": func(args []ejs.Value) (ejs.Value, error) {
         var total float64
         for _, arg := range args {
             n, ok := arg.Float64()
             if !ok {
-                return ego.Value{}, fmt.Errorf("sum: expected number")
+                return ejs.Value{}, fmt.Errorf("sum: expected number")
             }
             total += n
         }
-        return ego.FloatValue(total), nil
+        return ejs.FloatValue(total), nil
     },
 })
 ```
@@ -138,6 +136,7 @@ engine := ego.New(ego.FuncMap{
 <%= add(100, 200) %>
 <%= sum() %>
 <%= sum(1, 2, 3, 4) %>
+<%= sum(100, numbers...) %>
 ```
 
 | 注册方式 | 参数数量 | 调用方式 |
@@ -148,7 +147,7 @@ engine := ego.New(ego.FuncMap{
 | Native(n, fn) | 固定 n 个；编译期校验 | 原生调用 |
 | Native0～Native3 / Native0E～Native3E | 固定数量；编译期校验 | 原生调用，自动类型转换 |
 
-直接注册 NativeFunc 与 Native(n, fn) 共用同一条原生执行路径，无须额外的 NativeVariadic API。参数 slice 为 VM 临时借用的操作数，不得修改或保留；普通函数仍可与原生函数混合注册，并不会使其他模板失去快速路径。
+直接注册 NativeFunc 与 Native(n, fn) 共用原生执行路径。参数切片由 VM 临时借出，回调只能在本次调用内读取。如果数据中的 `numbers` 是 `[]int{2, 3}`，`sum(100, numbers...)` 输出 `105`。
 
 详细参数校验、Value 类型及性能约定见 [Go 函数注册](USAGE.md#5-go-函数注册)。
 
@@ -164,8 +163,8 @@ engine := ego.New(ego.FuncMap{
 | `<% if (enabled) { %>...<% } %>` | 条件分支 |
 | `<% for (const item of items) { %>...<% } %>` | 遍历数组或切片 |
 | `<%= helper(a, b) %>` | 普通或原生 Go 函数调用 |
-| `<%- include("header.ego") %>` | 继承作用域的子模板 |
-| `<%- include("row.ego", item) %>` | 显式传入数据的子模板 |
+| `<%- include("header.ejs") %>` | 继承作用域的子模板 |
+| `<%- include("row.ejs", item) %>` | 显式传入数据的子模板 |
 
 ## API 概览
 
@@ -208,27 +207,27 @@ engine := ego.New(ego.FuncMap{
 | IncludeLoop1000 | 1,522,160 | 16,449,005 | 3,828,525 | 166 | 0 |
 | Page | 111,283 | 1,013,741 | 333,348 | 25 | 1 |
 
-这些结果来自用户在已实现的共享 VM 版本上提供的运行输出，而非本文件编写时重新执行的测试。尚未单独实测直接 NativeFunc 注册的增量修改；表中的 NativeAdd、NativeNested 样本对应原有原生调用路径。CPU、Go 版本和运行负载会影响结果；`0 allocs/op` 为 Benchmark 的平均整数统计，并不意味着每次渲染都严格零分配。标准库 HTML 模板还具备更强的上下文转义功能，不能将性能数字视为完全等价的安全功能对比。
+这些结果来自用户提供的共享 VM 版本实测。表中的 NativeAdd、NativeNested 使用普通原生调用路径，直接 NativeFunc 注册与切片展开尚未单独测量。CPU、Go 版本和运行负载都会影响结果。`0 allocs/op` 为 Benchmark 的平均整数统计。标准库 HTML 模板提供上下文感知转义，表中的对比衡量指定用例的渲染开销。
 
 ## 测试
 
 从项目根目录运行（如果把引擎作为单独 module 使用，则可改为 `./...`）：
 
 ```bash
-go test ./ego
-go test -race ./ego
+go test ./ejs
+go test -race ./ejs
 
 # 稳态渲染：标准库对比、流式与缓冲模式
-go test ./ego -run '^$' -bench '^BenchmarkTemplates$' -benchmem -cpu=1 -count=5
+go test ./ejs -run '^$' -bench '^BenchmarkTemplates$' -benchmem -cpu=1 -count=5
 
 # 原生函数适配
-go test ./ego -run '^$' -bench '^BenchmarkNativeFunctions$' -benchmem
+go test ./ejs -run '^$' -bench '^BenchmarkNativeFunctions$' -benchmem
 
 # 冷启动 / 预编译
-go test ./ego -run '^$' -bench '^BenchmarkTemplatesCompile$' -benchmem
+go test ./ejs -run '^$' -bench '^BenchmarkTemplatesCompile$' -benchmem
 
 # 并发渲染
-go test ./ego -run '^$' -bench '^BenchmarkTemplatesParallel$' -benchmem -cpu=1,4,8
+go test ./ejs -run '^$' -bench '^BenchmarkTemplatesParallel$' -benchmem -cpu=1,4,8
 ```
 
 ## 使用限制

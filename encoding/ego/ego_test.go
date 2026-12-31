@@ -14,6 +14,165 @@ import (
 	texttemplate "text/template"
 )
 
+func TestBufferedCapacityHint(t *testing.T) {
+	engine := New()
+	prefix := strings.Repeat("x", 256)
+	skipped := strings.Repeat("y", 2*maxBufferHint)
+	source := prefix + `<% if (show) { %>` + skipped + `<% } %><%= title %>`
+	if err := engine.Parse("page", source); err != nil {
+		t.Fatal(err)
+	}
+	if got := engine.templates["page"].bufferHint; got != len(prefix) {
+		t.Fatalf("buffer hint = %d, want %d", got, len(prefix))
+	}
+	var output strings.Builder
+	if err := engine.Render(&output, "page", map[string]any{"show": false}); err == nil || output.Len() != 0 {
+		t.Fatalf("failed render = %q, %v", output.String(), err)
+	}
+	if err := engine.Render(&output, "page", map[string]any{"show": false, "title": "<go>"}); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := output.String(), prefix+"&lt;go&gt;"; got != want {
+		t.Fatalf("render = %q, want %q", got, want)
+	}
+	if err := engine.Parse("large", skipped+`<%= title %>`); err != nil {
+		t.Fatal(err)
+	}
+	if got := engine.templates["large"].bufferHint; got != maxBufferHint {
+		t.Fatalf("large buffer hint = %d, want %d", got, maxBufferHint)
+	}
+}
+
+func BenchmarkCallSpread(b *testing.B) {
+	sum := func(values ...int) int { return len(values) }
+	count := NativeFunc(func(values []Value) (Value, error) {
+		return IntValue(len(values)), nil
+	})
+	for _, tc := range []struct {
+		name   string
+		fn     any
+		values any
+	}{
+		{"Go/Assignable", sum, make([]int, 128)},
+		{"Go/Converted", sum, make([]int64, 128)},
+		{"Native/Large", count, make([]int, 128)},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			engine := New(FuncMap{"count": tc.fn})
+			if err := engine.Parse("spread", `<%= count(values...) %>`); err != nil {
+				b.Fatal(err)
+			}
+			data := map[string]any{"values": tc.values}
+			if got, err := engine.RenderString("spread", data); err != nil || got != "128" {
+				b.Fatalf("warmup = %q, %v", got, err)
+			}
+			b.ReportAllocs()
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				if err := engine.RenderTo(io.Discard, "spread", data); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
+func BenchmarkBufferedCapacityHint(b *testing.B) {
+	engine := New()
+	source := strings.Repeat(strings.Repeat("x", 160)+`<%= title %>`, 24)
+	if err := engine.Parse("page", source); err != nil {
+		b.Fatal(err)
+	}
+	p := engine.templates["page"]
+	hint := p.bufferHint
+	data := map[string]any{"title": "Go"}
+	for _, tc := range []struct {
+		name string
+		hint int
+	}{{"WithHint", hint}, {"WithoutHint", 0}} {
+		b.Run(tc.name, func(b *testing.B) {
+			p.bufferHint = tc.hint
+			b.ReportAllocs()
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				if err := engine.Render(io.Discard, "page", data); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
+func TestCallSpread(t *testing.T) {
+	count := func(args []Value) (Value, error) {
+		return IntValue(len(args)), nil
+	}
+	engine := New(FuncMap{
+		"join": func(sep string, parts ...string) string { return strings.Join(parts, sep) },
+		"sum": func(nums ...int) int {
+			total := 0
+			for _, n := range nums {
+				total += n
+			}
+			return total
+		},
+		"count":    NativeFunc(count),
+		"rawCount": count,
+		"pair":     Native(2, count),
+		"fixed":    func(x int) int { return x },
+	})
+	data := map[string]any{
+		"parts":     []string{"a", "b"},
+		"numbers":   []int64{2, 3},
+		"empty":     []string(nil),
+		"invalid":   [1]int{1},
+		"wrongType": []string{"bad"},
+	}
+	for _, tc := range []struct{ source, want string }{
+		{`<%= join("-", parts...) %>`, "a-b"},
+		{`<%= join("-", "start", parts...) %>`, "start-a-b"},
+		{`<%= join("-", empty...) %>`, ""},
+		{`<%= sum(100, numbers...) %>`, "105"},
+		{`<%= sum(1, sum(numbers...), numbers...) %>`, "11"},
+		{`<%= count(1, numbers...) %>`, "3"},
+		{`<%= count() %>`, "0"},
+		{`<%= rawCount(empty...) %>`, "0"},
+		{`<%= pair(numbers...) %>`, "2"},
+	} {
+		if err := engine.Parse("spread", tc.source); err != nil {
+			t.Fatalf("%s: %v", tc.source, err)
+		}
+		got, err := engine.RenderString("spread", data)
+		if err != nil || got != tc.want {
+			t.Fatalf("%s: got %q, %v; want %q", tc.source, got, err, tc.want)
+		}
+	}
+	for _, source := range []string{
+		`<%= sum(...numbers) %>`,
+		`<%= sum(numbers..., 1) %>`,
+		`<%= fixed(numbers...) %>`,
+		`<%= join(parts...) %>`,
+		`<% let xs = parts %><%- include("row", xs...) %>`,
+	} {
+		if err := engine.Parse("spread", source); err == nil {
+			t.Errorf("expected parse error for %s", source)
+		}
+	}
+	for _, tc := range []struct{ source, message string }{
+		{`<%= count(invalid...) %>`, "must be a slice"},
+		{`<%= pair(empty...) %>`, "expected 2 arguments after expansion"},
+		{`<%= sum(wrongType...) %>`, "argument 1 after expansion"},
+	} {
+		if err := engine.Parse("spread", tc.source); err != nil {
+			t.Fatalf("%s: %v", tc.source, err)
+		}
+		_, err := engine.RenderString("spread", data)
+		if err == nil || !strings.Contains(err.Error(), tc.message) {
+			t.Errorf("%s: expected %q, got %v", tc.source, tc.message, err)
+		}
+	}
+}
+
 func TestRender(t *testing.T) {
 	e := New(FuncMap{
 		"upper": strings.ToUpper,
