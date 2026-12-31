@@ -2,6 +2,7 @@ package osx
 
 import (
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 )
@@ -55,4 +56,12 @@ func IsEmptyDir(path string) bool {
 		return true
 	}
 	return false
+}
+
+func SafeFS(name string) fs.FS {
+	f, e := os.OpenRoot(name)
+	if e != nil {
+		return MapFS{}
+	}
+	return f.FS()
 }
